@@ -150,7 +150,20 @@ class StudioJob:
                               matter_max_size=self.matter_size())
         if not isinstance(out, dict):
             out = {next(iter(masks)): out}
-        return {int(k): np.asarray(v, np.float32) for k, v in out.items()}
+        # each soft matte stays around its own object: MAM2 also gives faint alpha to the other objects in the
+        # picture, which showed as their outlines in every cut-out
+        from .video_job import restrict_to_subject
+
+        grow = max(8, round(0.015 * min(rgb.shape[:2])))
+        res = {}
+        for k, v in out.items():
+            a = np.asarray(v, np.float32)
+            own = masks.get(int(k))
+            if own is not None:
+                a = restrict_to_subject(a, np.asarray(own, np.float32), grow, device="cpu")
+                a = a.cpu().numpy() if hasattr(a, "cpu") else np.asarray(a, np.float32)
+            res[int(k)] = a
+        return res
 
     def progress(self, done: int, total: int, started: float, what: str):
         now = time.time()
@@ -233,6 +246,8 @@ class StudioJob:
         masks = {d["id"]: np.asarray(d["mask"], np.float32) for d in dets}
         if s.sam_matte == "mam2":
             masks = self.soften(rgb, masks)
+        else:
+            masks = {k: fx.harden(m) for k, m in masks.items()}
         labels = {d["id"]: d["label"] for d in dets}
         scores = {d["id"]: d["score"] for d in dets}
         stem = Path(src).stem
@@ -461,6 +476,8 @@ class StudioJob:
         try:
             for (i, masks), (_j, rgb) in _lockstep(tracked, pump):
                 self.r.check_cancel()
+                if not soft:
+                    masks = {o: fx.harden(m) for o, m in masks.items()}
                 if run_state is not None:
                     for oid, inf in getattr(run_state, "obj_info", {}).items():
                         if oid not in labels and inf.get("text"):

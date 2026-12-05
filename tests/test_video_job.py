@@ -393,3 +393,40 @@ def test_frame_pump_end_reaches_a_slow_consumer(out_dir):
     t.start()
     assert done.wait(20), "the consumer never saw the end of the frames"
     assert got == [0, 1]
+
+
+def test_free_for_video_makes_room_on_big_cards(monkeypatch):
+    """32 GB+: other engines are unloaded (biggest first) until the headroom is free, not by the tier alone."""
+    from rmbg_app.worker import runner as rmod
+    from rmbg_app.worker.runner import Runner
+
+    class Eng:
+        key = "k"
+
+        def __init__(self, gb):
+            self.gb, self.unloaded = gb, False
+
+        def unload(self):
+            self.unloaded = True
+
+    r = Runner(lambda e: None, None)
+    r._device = "cuda"
+    rm3, sam, ck, bir = Eng(14), Eng(5), Eng(3), Eng(2)
+    r.rmbg3, r.rmbg3_key, r.birefnet = rm3, "x", bir
+    r.video, r.video_keys = {"sam3": sam, "corridorkey_green": ck}, {}
+    total = {"used": 30.5}
+    monkeypatch.setattr(rmod.Runner, "_free_vram_gb", lambda self: 32.0 - total["used"])
+
+    def unload_of(e):
+        def f():
+            e.unloaded = True
+            total["used"] -= e.gb
+        return f
+    for e in (rm3, sam, ck, bir):
+        e.unload = unload_of(e)
+    r.free_for_video({"vrmbg3"}, AppSettings(vram_preset="32 GB+"))
+    # 1.5 GB free -> RMBG-3.0 goes (15.5 free) and the job has its headroom: SAM 3.1, the Keyer and BiRefNet stay
+    assert rm3.unloaded and r.rmbg3 is None and not sam.unloaded and not ck.unloaded and not bir.unloaded
+    total["used"] = 28.0
+    r.free_for_video({"vrmbg3", "sam3"}, AppSettings(vram_preset="32 GB+"))
+    assert ck.unloaded and "corridorkey_green" not in r.video and not sam.unloaded  # kept: the job needs it

@@ -611,6 +611,17 @@ def save_object_masks(out_dir: Path, stem: str, masks: Dict[int, np.ndarray], la
     return out
 
 
+HARDEN = 6.0  # SAM 3.1 probability -> alpha slope: p >= 0.59 is opaque, p <= 0.41 transparent (a 1-2 px edge)
+
+
+def harden(m):
+    """SAM 3.1 mask probabilities -> a solid alpha with a short soft edge. Used as alpha directly, the probabilities
+    left low-confidence insides half see-through (a chest's coins, a bottle's label). numpy or torch."""
+    if torch is not None and torch.is_tensor(m):
+        return ((m.float() - 0.5) * HARDEN + 0.5).clamp_(0.0, 1.0)
+    return np.clip((np.asarray(m, np.float32) - 0.5) * HARDEN + 0.5, 0.0, 1.0)
+
+
 def save_cutouts(out_dir: Path, stem: str, rgb: np.ndarray, masks: Dict[int, np.ndarray], labels: Dict[int, str],
                  pad: int = 8) -> List[str]:
     out = []

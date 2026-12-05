@@ -485,3 +485,53 @@ def test_cut_detector_dark_footage_and_bursts(tmp_path):
     assert job.scene_cuts(str(p), 0, 30) == [10, 11, 12, 13, 14, 15, 20]
     assert job.scene_cuts(str(p), 0, 30, min_gap=6) == [20]  # flashes 10-15 and the cut at 20: one burst, its last cut
     assert job.scene_cuts(str(p), 0, 30, min_gap=5) == [15, 20]
+
+
+def test_harden_makes_sam_probabilities_solid():
+    p = np.array([0.3, 0.45, 0.5, 0.55, 0.7, 0.95], np.float32)
+    h = fx.harden(p)
+    assert h[0] == 0 and h[-1] == 1 and h[-2] == 1 and abs(h[2] - 0.5) < 1e-6 and 0 < h[1] < 0.5 < h[3] < 1
+    import torch
+
+    assert torch.allclose(fx.harden(torch.tensor(p)), torch.tensor(h))
+
+
+class SoftSAM(FakeSAM):
+    """A person found with low confidence inside (0.7): the cut-out must still be solid."""
+
+    def segment_image(self, rgb, text=None, points=None, point_labels=None, **kw):
+        m = LEFT * 0.7
+        return [{"mask": m, "score": 0.9, "box": [0, 0, W // 2, H], "obj_id": 1}] if text == "person" else []
+
+
+def test_cutout_from_low_confidence_mask_is_solid(tmp_path, picture):
+    r = FakeRunner()
+    r.sam = SoftSAM()
+    out = sj.StudioJob(r, _job(tmp_path, "sam_run", [picture], {"media": "image", "concepts": ["person"]},
+                               sam_effect="cutout", sam_exports=["effect", "cutouts"])).run()
+    assert out["objects"] == 1
+    files = {k: v for it in r.items() for k, v in it["outputs"].items()}
+    cut = np.asarray(Image.open(next(v for k, v in files.items() if k.startswith("cutouts"))))
+    assert cut[..., 3][H // 2, 4] == 255  # was 178 (0.7) before
+    eff = np.asarray(Image.open(files["effect"]))
+    assert eff[..., 3][H // 2, 4] == 255 and eff[..., 3][H // 2, W - 4] == 0
+
+
+class LeakyMAM2(FakeMAM2):
+    """Matting Anything 2 that also gives faint alpha (0.3) to everything outside the object."""
+
+    def matte_image(self, rgb, prompts, matter_max_size=None):
+        return {p["obj_id"]: np.where(np.asarray(p["mask"]), 0.9, 0.3).astype(np.float32) for p in prompts}
+
+
+def test_mam2_mattes_keep_only_their_own_object(tmp_path, picture):
+    """MAM2 also gives faint alpha to the other objects; each matte is limited to its own (slightly grown) object."""
+    r = FakeRunner()
+    r.mam = LeakyMAM2()
+    job = sj.StudioJob(r, _job(tmp_path, "sam_run", [picture], {"media": "image", "concepts": ["dog"]},
+                               sam_matte="mam2"))
+    out = job.soften(_rgb(), {1: BOX.copy(), 2: LEFT.copy()})
+    box = out[1]
+    assert box[H // 3, W // 3] > 0.85                  # inside its own object
+    assert box[H - 2, W - 2] < 0.01 and box[2, W - 2] < 0.01  # the 0.3 leak far away is gone
+    assert out[2][H // 2, 4] > 0.85 and out[2][H // 2, W - 2] < 0.01

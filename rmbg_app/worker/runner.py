@@ -21,6 +21,7 @@ from ..config import MODELS_DIR, TEMP_DIR
 from ..settings import AppSettings
 
 Emit = Callable[[dict], None]
+VIDEO_HEADROOM_GB = 12.0  # free VRAM a video job gets on 24 GB+ cards before other engines are unloaded
 
 
 class JobCancelled(Exception):
@@ -286,11 +287,52 @@ class Runner:
                     pass
                 self.video_keys.pop(k, None)
                 freed = True
+        else:
+            # 24 GB+: the tier alone is not enough. RMBG-3.0, the Keyer and SAM 3.1 together held 30.5 GB of a 32 GB
+            # card and the next VRMBG-3.0 / MAM2 job ran out of memory, so unload what the job does not need (the
+            # biggest first) until VIDEO_HEADROOM_GB are free
+            for name in ["rmbg3"] + [k for k in list(self.video) if k not in keep] + ["birefnet"]:
+                free = self._free_vram_gb()
+                if free is None or free >= VIDEO_HEADROOM_GB:
+                    break
+                if name == "rmbg3":
+                    if self.rmbg3 is None:
+                        continue
+                    self.rmbg3.unload()
+                    self.rmbg3, self.rmbg3_key = None, None
+                elif name == "birefnet":
+                    if self.birefnet is None or getattr(self.birefnet, "key", 1) is None:
+                        continue
+                    self.birefnet.unload()
+                else:
+                    try:
+                        self.video.pop(name).unload()
+                    except Exception:
+                        pass
+                    self.video_keys.pop(name, None)
+                freed = True
+                self.log(f"[memory] {name} unloaded to make room for the video job ({free:.1f} GB were free)")
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
         if freed:
             self.drop_graphs()
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+    def _free_vram_gb(self):
+        """Free VRAM in GB on this process's GPU (driver free + this process's cached blocks); None without CUDA."""
+        try:
+            import torch
+
+            if not torch.cuda.is_available() or str(self.device) == "cpu":
+                return None
+            free, _total = torch.cuda.mem_get_info()
+            cached = torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            return (free + max(0, cached)) / 2**30
+        except Exception:
+            return None
 
     def drop_video(self, key: str):
         eng = self.video.pop(key, None)
