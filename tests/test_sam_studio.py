@@ -376,3 +376,19 @@ def test_run_video_cancel(tmp_path, clip):
     with pytest.raises(JobCancelled):
         sj.StudioJob(r, _job(tmp_path, "sam_run", [clip], {"media": "video", "concepts": ["person"]},
                              sam_exports=["effect"], audio_codec="none")).run()
+
+
+def test_one_object_two_concepts_keeps_best_label():
+    shield = np.zeros((H, W), np.float32)
+    shield[10:50, 10:50] = 1
+    chest = shield.copy()
+    chest[10:14] = 0  # nearly the same region, found again as "treasure chest"
+    person = LEFT.copy()
+    hat = np.zeros((H, W), np.float32)
+    hat[0:6, 0:8] = 1  # nested in the person: little overlap by IoU, both stay
+    dets = [{"label": "shield", "score": 0.9, "mask": shield, "concept": True},
+            {"label": "treasure chest", "score": 0.5, "mask": chest, "concept": True},
+            {"label": "person", "score": 0.8, "mask": person, "concept": True},
+            {"label": "hat", "score": 0.7, "mask": hat, "concept": True}]
+    kept = sj._drop_cross_concept_duplicates(dets)
+    assert [d["label"] for d in kept] == ["shield", "person", "hat"]

@@ -32,6 +32,32 @@ def _area_ok(mask, min_area_pct: float) -> bool:
     return float((m > 0.5).mean()) * 100.0 >= min_area_pct
 
 
+def _drop_cross_concept_duplicates(dets: List[dict], iou_max: float = 0.6) -> List[dict]:
+    """One object found under two concepts (a shield also matched as "treasure chest") keeps only its best-scoring
+    label. Only concept matches with different labels are compared; nested objects (a person and their hat) overlap
+    little by IoU and both stay. Order is kept."""
+    idx = [i for i, d in enumerate(dets) if d.get("concept")]
+    if len({dets[i]["label"] for i in idx}) < 2:
+        return dets
+    small = {}
+    for i in idx:
+        m = np.asarray(dets[i]["mask"])
+        k = max(1, max(m.shape[:2]) // 256)
+        small[i] = m[::k, ::k] > 0.5
+    drop = set()
+    for i in sorted(idx, key=lambda i: -float(dets[i]["score"])):
+        if i in drop:
+            continue
+        for j in idx:
+            if j == i or j in drop or dets[j]["label"] == dets[i]["label"] or small[i].shape != small[j].shape:
+                continue
+            inter = np.logical_and(small[i], small[j]).sum()
+            union = np.logical_or(small[i], small[j]).sum()
+            if union and inter / union > iou_max and float(dets[j]["score"]) <= float(dets[i]["score"]):
+                drop.add(j)
+    return [d for k, d in enumerate(dets) if k not in drop]
+
+
 def detect(sam, rgb: np.ndarray, s: AppSettings, extra: dict, log=None) -> List[dict]:
     """Everything the prompts select on one picture, numbered 1..N:
     [{"id", "label", "score", "mask" (float HxW numpy), "box"}]."""
@@ -42,7 +68,11 @@ def detect(sam, rgb: np.ndarray, s: AppSettings, extra: dict, log=None) -> List[
     kw = dict(score_threshold=float(s.sam_score), max_objects=int(s.sam_max_objects))
     for c in concepts:
         for d in sam.segment_image(rgb, text=c, box=exemplar, **kw):
-            out.append({"label": c, "score": float(d["score"]), "mask": d["mask"], "box": d["box"]})
+            out.append({"label": c, "score": float(d["score"]), "mask": d["mask"], "box": d["box"], "concept": True})
+    before = len(out)
+    out = _drop_cross_concept_duplicates(out)
+    if log and before != len(out):
+        log(f"[SAM 3.1] {before - len(out)} objects matched two concepts: each keeps its best label")
     if exemplar is not None and not concepts:
         for d in sam.segment_image(rgb, text="visual", box=exemplar, **kw):
             out.append({"label": "similar", "score": float(d["score"]), "mask": d["mask"], "box": d["box"]})
