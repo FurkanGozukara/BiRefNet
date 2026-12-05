@@ -371,3 +371,25 @@ def test_graphs_dropped_after_any_unload():
     v._graph = object()
     r.free_for_video({"vrmbg3"}, AppSettings(vram_preset="32 GB+"))  # nothing unloaded: graphs kept
     assert v._graph is not None
+
+
+def test_frame_pump_end_reaches_a_slow_consumer(out_dir):
+    """The end marker waits for room: a consumer slower than the decoder (queue full for > 5 s at the end) used to
+    lose it and wait forever after the last frame."""
+    import time
+
+    src = write_source(out_dir / "short.mp4", n=2)
+    pump = vj.FramePump(str(src), 0, 2, 1, ahead=1)
+    got, done = [], threading.Event()
+
+    def consume():
+        for i, _rgb in pump:
+            got.append(i)
+            if i == 0:
+                time.sleep(6.0)  # frame 1 fills the queue and the decoder ends while this frame is "processed"
+        done.set()
+
+    t = threading.Thread(target=consume, daemon=True)
+    t.start()
+    assert done.wait(20), "the consumer never saw the end of the frames"
+    assert got == [0, 1]

@@ -58,10 +58,16 @@ class FramePump:
             except BaseException as exc:  # surfaced to the consumer
                 self.error = exc
             finally:
-                try:
-                    self.q.put(None, timeout=5)
-                except _queue.Full:
-                    pass
+                # the end marker must arrive: a slow consumer (RMBG-3.0 on video, ~6 s a frame) keeps the queue full
+                # for longer than any fixed wait, and a dropped marker left the job waiting forever after its last
+                # frame. Give up only when the consumer has stopped reading (stop()).
+                while True:
+                    try:
+                        self.q.put(None, timeout=0.2)
+                        break
+                    except _queue.Full:
+                        if self.stop_ev.is_set():
+                            break
 
         self.thread = threading.Thread(target=run, daemon=True)
         self.thread.start()
