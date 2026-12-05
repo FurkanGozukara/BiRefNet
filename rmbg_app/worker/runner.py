@@ -111,18 +111,29 @@ class Runner:
         if not missing:
             return
         total = sum(sp.size for sp in missing)
-        self.state(job, "download", f"Downloading {len(missing)} file(s), {total / 1e9:.2f} GB (first use only)", 0.0)
+        msg = f"Downloading {len(missing)} file(s), {total / 1e9:.2f} GB (first use only)"
+        print(f"[Download] {msg}: " + ", ".join(Path(sp.path).name for sp in missing), flush=True)
+        self.state(job, "download", msg, 0.0)
+        last = {"t": 0.0}
+        t0 = time.time()
 
         def prog(d: dict):
             self.emit({"t": "dl", "job": job, **{k: d.get(k) for k in ("file", "done_bytes", "total_bytes",
                                                                        "speed_bps", "eta_s", "phase", "index", "count")}})
-            if self.cancel.is_set():
-                pass
+            now = time.time()
+            if now - last["t"] >= 5.0 and d.get("total_bytes"):
+                last["t"] = now
+                done, tot = d.get("done_bytes") or 0, d.get("total_bytes") or 1
+                spd, eta = (d.get("speed_bps") or 0) / 1e6, d.get("eta_s")
+                print(f"[Download] {d.get('file') or ''} {100 * done / tot:5.1f}% of {tot / 1e9:.2f} GB, "
+                      f"{spd:.0f} MB/s" + (f", ~{eta:.0f} s left" if eta else ""), flush=True)
 
         try:
             ensure_files(missing, progress=prog, cancel=self.cancel, offline=offline)
         except DownloadCancelled:
+            print("[Download] cancelled; it resumes where it stopped next time", flush=True)
             raise JobCancelled()
+        print(f"[Download] done in {time.time() - t0:.0f} s, SHA-256 verified", flush=True)
 
     def _free_other(self, family: str):
         import torch

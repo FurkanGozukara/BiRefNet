@@ -146,6 +146,10 @@ button.rm-small { font-weight: 650 !important; border-radius: 10px !important; }
     linear-gradient(-45deg, transparent 75%, var(--rm-check-a) 75%) !important;
   background-size: 22px 22px !important; background-position: 0 0, 0 11px, 11px -11px, -11px 0 !important; }
 
+/* softer frames around the image areas (Gradio draws a 2.5px dark border in light mode) */
+.block.rm-checker { border: 1.5px dashed var(--rm-border) !important; border-radius: 14px !important; }
+.dark .block.rm-checker { border-color: #2a3550 !important; }
+
 /* background swatches */
 .rm-swatches .wrap { display: flex !important; flex-wrap: wrap; gap: 6px !important; }
 .rm-swatches label { margin: 0 !important; padding: 6px 12px !important; border-radius: 999px !important;

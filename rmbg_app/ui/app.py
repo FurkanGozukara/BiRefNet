@@ -233,7 +233,7 @@ def build_ui(qm) -> gr.Blocks:
                             inp = gr.Image(type="filepath", sources=["upload", "clipboard", "webcam"], height=400,
                                            label="Input image", show_label=False, elem_classes="rm-checker")
                             with gr.Row():
-                                url = gr.Textbox(placeholder="…or paste an image URL (https://…)", show_label=False,
+                                url = gr.Textbox(label="Image URL", placeholder="…or paste an image URL (https://…)", show_label=False,
                                                  scale=5, container=False)
                                 url_btn = gr.Button("Load URL", scale=1, elem_classes="rm-small", min_width=90)
                         with gr.Group(elem_classes="rm-card"):
@@ -260,7 +260,7 @@ def build_ui(qm) -> gr.Blocks:
                                                     elem_classes="rm-checker", type="filepath", interactive=False)
                             meta = gr.HTML('<div class="rm-result-meta">Run a model to see the cutout here.</div>',
                                            padding=False)
-                            view = gr.Radio(VIEW_MODES, value="Cutout", show_label=False, elem_classes="rm-seg")
+                            view = gr.Radio(VIEW_MODES, value="Cutout", label="Result view", show_label=False, elem_classes="rm-seg")
                             bg_quick = gr.Radio(QUICK_BG, value=quick_from_settings(s0), label="Background",
                                                 elem_classes="rm-swatches")
                             with gr.Row():
@@ -352,7 +352,7 @@ def build_ui(qm) -> gr.Blocks:
                         with gr.Group(elem_classes="rm-card"):
                             step("2", "Results", "newest first")
                             batch_info = gr.HTML('<div class="rm-result-meta">No batch run yet.</div>', padding=False)
-                            batch_gallery = gr.Gallery(columns=4, height=560, show_label=False, object_fit="contain",
+                            batch_gallery = gr.Gallery(label="Batch results", columns=4, height=560, show_label=False, object_fit="contain",
                                                        elem_classes="rm-gallery-checker", preview=False)
                             batch_open = gr.Button("📂 Open batch output folder", elem_classes="rm-small")
 
@@ -394,12 +394,12 @@ def build_ui(qm) -> gr.Blocks:
                             cmp_in = gr.Image(type="filepath", sources=["upload", "clipboard"], height=330,
                                               show_label=False)
                             step("2", "Models", "each runs on the same image")
-                            cmp_models = gr.CheckboxGroup(MODEL_CHOICES, value=COMPARE_DEFAULT, show_label=False)
+                            cmp_models = gr.CheckboxGroup(MODEL_CHOICES, value=COMPARE_DEFAULT, label="Models to compare", show_label=False)
                         cmp_run = gr.Button("⚖ Compare", variant="primary", elem_classes="rm-go")
                     with gr.Column(scale=7, min_width=420):
                         with gr.Group(elem_classes="rm-card"):
                             step("3", "Side by side", "click a result to enlarge")
-                            cmp_gallery = gr.Gallery(columns=2, height=680, show_label=False, object_fit="contain",
+                            cmp_gallery = gr.Gallery(label="Comparison", columns=2, height=680, show_label=False, object_fit="contain",
                                                      elem_classes="rm-gallery-checker")
                             cmp_info = gr.HTML(padding=False)
 
@@ -412,7 +412,7 @@ def build_ui(qm) -> gr.Blocks:
                         clear_btn = gr.Button("🧹 Clear finished", elem_classes="rm-small")
                         unload_btn = gr.Button("♻ Unload models from GPU", elem_classes="rm-small")
                 with gr.Accordion("📜 Worker log", open=False):
-                    log_box = gr.Textbox(lines=14, max_lines=30, show_label=False, autoscroll=True)
+                    log_box = gr.Textbox(label="Job log", lines=14, max_lines=30, show_label=False, autoscroll=True)
                     log_btn = gr.Button("Refresh log", elem_classes="rm-small")
 
             # ======================================================== models
@@ -444,7 +444,7 @@ def build_ui(qm) -> gr.Blocks:
                             preset_status = gr.HTML(padding=False)
                         with gr.Group(elem_classes="rm-card"):
                             step("", "GPU memory", "presets for 8 to 32 GB cards")
-                            S["vram_preset"] = gr.Radio(VRAM_PRESETS, value=s0.vram_preset, show_label=False,
+                            S["vram_preset"] = gr.Radio(VRAM_PRESETS, value=s0.vram_preset, label="VRAM preset", show_label=False,
                                                         elem_classes="rm-seg")
                             vram_desc = gr.HTML(f'<div class="rm-info">{vram.describe(s0.vram_preset)}</div>', padding=False)
                     with gr.Column():
