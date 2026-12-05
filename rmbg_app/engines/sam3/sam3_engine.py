@@ -41,6 +41,7 @@ from .vit import TriNeck, ViT
 ProgressFn = Optional[Callable[[str, float], None]]
 _DTYPES = {"fp32": torch.float32, "bf16": torch.bfloat16, "fp16": torch.float16}
 _DROP_KEYS = (".attn.freqs_cis", "language_backbone.encoder.text_projection")
+GRAPH_CACHE_MAX = 32  # captured CUDA graphs (image backbone + tracker steps) before the cache starts again
 
 
 class Cancelled(Exception):
@@ -312,6 +313,13 @@ class SAM3Engine:
             self._graph_counts[key] = n
             if n < 2:
                 return None
+            if len(self._graphs) >= GRAPH_CACHE_MAX:
+                # many memory layouts (objects come and go): start again with an empty cache and a new pool. Never
+                # delete single graphs: they share one memory pool, and a later capture may live in memory an earlier
+                # one owned, so evicting the oldest made the next replay fail with an illegal memory access
+                torch.cuda.synchronize(self.device)
+                self._graphs = {}
+                self._graph_pool = None
             try:
                 if self._graph_pool is None or not self._graphs:  # all graphs dropped (Runner.drop_graphs): new pool
                     self._graph_pool = torch.cuda.graph_pool_handle()
@@ -327,8 +335,6 @@ class SAM3Engine:
                     out = fn(*static)
                 flat, spec = _pytree.tree_flatten(out)
                 entry = (graph, static, flat, spec)
-                if len(self._graphs) > 32:  # many object-count changes: drop the oldest captures
-                    self._graphs.pop(next(iter(self._graphs)))
                 self._graphs[key] = entry
             except Exception as exc:  # pragma: no cover - driver specific
                 self.log(f"[SAM3] CUDA graph capture of the tracker step failed ({str(exc)[:160]}); running eagerly")
