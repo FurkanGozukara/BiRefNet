@@ -160,3 +160,19 @@ def test_gpu_smoke_detect_click_track():
     finally:
         eng.unload()
         torch.cuda.empty_cache()
+
+
+def test_despeckle_drops_islands_keeps_attached_parts():
+    from rmbg_app.engines.sam3.sam3_engine import despeckle_logits
+
+    t = torch.full((1, 1, 64, 64), -5.0)
+    t[..., 10:40, 10:40] = 5.0        # the object
+    t[..., 20:22, 40:60] = 5.0        # a thin strap joined to it: stays
+    t[..., 55, 5] = 5.0               # stray specks: go
+    t[..., 50, 50] = 5.0
+    other = torch.full((1, 1, 64, 64), -5.0)
+    other[..., 0:8, 0:8] = 5.0        # a small object on its own: one piece, stays
+    out = despeckle_logits({1: t, 2: other})
+    assert out[1][..., 55, 5].item() < 0 and out[1][..., 50, 50].item() < 0
+    assert out[1][..., 25, 25].item() > 0 and out[1][..., 21, 58].item() > 0
+    assert torch.equal(out[2], other) and t[..., 55, 5].item() > 0  # the tracker's own logits are untouched

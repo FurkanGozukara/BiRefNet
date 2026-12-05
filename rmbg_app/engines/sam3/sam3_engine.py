@@ -539,6 +539,39 @@ class SAM3Engine:
         return runner.run(frames)
 
 
+def despeckle_logits(per_obj: Dict[int, torch.Tensor], min_px: int = 3, min_frac: float = 0.02) -> Dict[int, torch.Tensor]:
+    """Drop the tiny islands of each tracked object's low-res mask before it is scaled up: over a busy texture (a
+    striped shirt) the tracker leaves scattered one-pixel specks that become dots all over a Studio effect. A piece
+    smaller than ``min_frac`` of the object's biggest piece (and below ``min_px`` low-res pixels at least) goes;
+    parts joined to the object (fingers, straps) stay. One small copy to the CPU per frame."""
+    import cv2
+
+    if not per_obj:
+        return per_obj
+    ids = list(per_obj)
+    shape = tuple(per_obj[ids[0]].shape[-2:])
+    if any(tuple(per_obj[o].shape[-2:]) != shape for o in ids):
+        return per_obj
+    host = (torch.stack([per_obj[o].reshape(shape) for o in ids]) > 0).to("cpu", torch.uint8).numpy()
+    drop = np.zeros_like(host, dtype=bool)
+    for i in range(len(ids)):
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(host[i], connectivity=8)
+        if n <= 2:  # background and at most one piece
+            continue
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        small = np.nonzero(areas < max(min_px, min_frac * float(areas.max())))[0] + 1
+        if small.size:
+            drop[i] = np.isin(lab, small)
+    if not drop.any():
+        return per_obj
+    d = torch.from_numpy(drop).to(per_obj[ids[0]].device)
+    out = {}
+    for i, o in enumerate(ids):
+        t = per_obj[o]
+        out[o] = t.masked_fill(d[i].reshape(t.shape), -20.0) if drop[i].any() else t
+    return out
+
+
 # ============================================================================ video orchestration
 
 class _FrameStore:
@@ -870,6 +903,7 @@ class _VideoRun:
         size = tuple(self.out_size) if self.out_size else (H, W)
         if not per_obj:
             return {}
+        per_obj = despeckle_logits(per_obj)
         ids = list(per_obj.keys())
         ups = []
         for o in ids:
