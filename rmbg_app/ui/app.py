@@ -325,7 +325,7 @@ def build_ui(qm) -> gr.Blocks:
                                 S["custom_height"] = gr.Number(value=s0.custom_height, label="Height", precision=0, step=32)
                             S["image_subject_text"] = gr.Textbox(value=s0.image_subject_text,
                                                                  label="Keep only (optional, SAM 3.1)",
-                                                                 placeholder="e.g. the dog · the woman on the left · "
+                                                                 placeholder="e.g. the dog · the man on the left · "
                                                                              "red car — empty keeps everything",
                                                                  info="Removes everything else, even other subjects")
                         with gr.Row():
