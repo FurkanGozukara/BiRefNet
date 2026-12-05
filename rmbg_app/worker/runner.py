@@ -161,6 +161,13 @@ class Runner:
         except Exception:
             pass
         for e in engines:
+            own = getattr(e, "drop_graphs", None)
+            if callable(own):  # the engine's own reset (VRMBG-3.0, SAM 3.1: also a fresh graph pool)
+                try:
+                    own()
+                    continue
+                except Exception as exc:
+                    print(f"[CUDA graphs] {type(e).__name__}.drop_graphs failed ({exc}); clearing directly", flush=True)
             if getattr(e, "_graph", None) is not None:
                 e._graph = None
             if isinstance(getattr(e, "_graphs", None), dict) and e._graphs:
