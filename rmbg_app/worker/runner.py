@@ -144,16 +144,43 @@ class Runner:
             raise JobCancelled()
         print(f"[Download] done in {time.time() - t0:.0f} s, SHA-256 verified", flush=True)
 
+    def drop_graphs(self):
+        """Every engine captures its CUDA graphs again on next use. Called after any engine unloads or reloads: a
+        graph captured while another engine was loaded can point at memory of that engine's graph pool, and replaying
+        it after that engine's unload fails ("CUDA error: unspecified launch failure"; RTX A6000, Linux: VRMBG-3.0
+        replayed after SAM 3.1 or BiRefNet unloaded; dev_work/linux_test/graph_probe.py). A capture costs well
+        under a second."""
+        engines = [e for e in (self.birefnet, self.rmbg3, *self.video.values()) if e is not None]
+        if not any(getattr(e, "_graph", None) is not None or getattr(e, "_graphs", None) for e in engines):
+            return
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+        except Exception:
+            pass
+        for e in engines:
+            if getattr(e, "_graph", None) is not None:
+                e._graph = None
+            if isinstance(getattr(e, "_graphs", None), dict) and e._graphs:
+                e._graphs = {}
+
     def _free_other(self, family: str):
         import torch
 
         tier = vram.effective_tier("Auto")
+        freed = False
         if family == "birefnet" and self.rmbg3 is not None and tier < 24:
             self.rmbg3.unload()
             self.rmbg3 = None
             self.rmbg3_key = None
+            freed = True
         if family == "rmbg3" and self.birefnet is not None and tier < 24:
+            freed = freed or getattr(self.birefnet, "key", 1) is not None
             self.birefnet.unload()
+        if freed:
+            self.drop_graphs()
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -174,8 +201,11 @@ class Runner:
                     raise RuntimeError(f"Custom model file not found: {weights}")
             else:
                 weights = catalog.birefnet_file(model.id, precision).dest
+            old_key = getattr(self.birefnet, "key", None)
             self.birefnet.load(weights, precision, "sdpa" if s.attention != "manual" else "manual",
                                model.backbone or None)
+            if old_key is not None and getattr(self.birefnet, "key", None) != old_key:
+                self.drop_graphs()  # the old model's graphs and memory are gone
             if s.resolution_mode == "Custom":
                 size = (max(32, s.custom_width // 32 * 32), max(32, s.custom_height // 32 * 32))
             elif s.resolution_mode == "Original size":
@@ -199,6 +229,7 @@ class Runner:
         if self.rmbg3 is not None and self.rmbg3_key != key:
             self.rmbg3.unload()
             self.rmbg3 = None
+            self.drop_graphs()
         if self.rmbg3 is None:
             paths = paths_from_models_dir(MODELS_DIR, "int8" if precision == "int8" else "bf16", te)
             self.rmbg3 = RMBG3Engine(paths, self.device, log=lambda m: self.log(m, job))
@@ -232,11 +263,14 @@ class Runner:
         import torch
 
         tier = vram.effective_tier(s.vram_preset)
+        freed = False
         if self.rmbg3 is not None and tier < 32:
             self.rmbg3.unload()
             self.rmbg3, self.rmbg3_key = None, None
+            freed = True
         if tier < 24:
             if self.birefnet is not None:
+                freed = freed or getattr(self.birefnet, "key", 1) is not None
                 self.birefnet.unload()
             for k in [k for k in self.video if k not in keep]:
                 try:
@@ -244,6 +278,9 @@ class Runner:
                 except Exception:
                     pass
                 self.video_keys.pop(k, None)
+                freed = True
+        if freed:
+            self.drop_graphs()
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -256,6 +293,7 @@ class Runner:
                 eng.unload()
             except Exception:
                 pass
+            self.drop_graphs()
             gc.collect()
             try:
                 import torch
@@ -283,6 +321,8 @@ class Runner:
         if eng is not None and self.video_keys.get(key) == lk:
             return eng
         self.state(job, "load", f"Loading {catalog.VIDEO_LABEL.get(key, key)} ({precision.upper()})", 0.0)
+        if eng is not None:
+            self.drop_graphs()  # this engine reloads: graphs captured beside its old weights are suspect
         log = lambda m: self.log(m, job)  # noqa: E731
         if key == "vrmbg3":
             from ..engines.vrmbg3_engine import VRMBG3Engine
@@ -443,8 +483,11 @@ class Runner:
             tb = traceback.format_exc()
             print(tb, flush=True)
             msg = _friendly_error(exc)
-            self.emit({"t": "done", "job": jid, "status": "error", "error": msg, "trace": tb[-3000:]})
-            if "illegal memory access" in tb or "AcceleratorError" in tb or "CUDA error" in tb:
+            fatal = "illegal memory access" in tb or "AcceleratorError" in tb or "CUDA error" in tb
+            # restart_worker: the queue stops this worker before it sends the next job (no job lands on a dying one)
+            self.emit({"t": "done", "job": jid, "status": "error", "error": msg, "trace": tb[-3000:],
+                       "restart_worker": fatal})
+            if fatal:
                 # The CUDA context is unusable after such an error: end this worker so the next job gets a fresh one.
                 import os as _os
                 import time as _time

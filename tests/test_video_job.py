@@ -274,3 +274,66 @@ def test_queue_forwards_extra_to_worker():
     if not sent:
         qm._dispatch()
     assert sent and sent[0]["extra"] == {"frame_index": 3, "text": "person"}
+
+
+def test_queue_restarts_worker_after_cuda_error():
+    """A CUDA error ends the worker: the next job must go to a fresh worker, never to the dying one."""
+    import collections
+
+    from rmbg_app.queue_manager import QueueManager
+
+    calls = []
+
+    class W:
+        def submit(self, job):
+            calls.append(("submit", job["id"]))
+
+        def force_stop(self):
+            calls.append(("stop", None))
+
+        def alive(self):
+            return True
+
+    qm = QueueManager.__new__(QueueManager)
+    qm.jobs, qm.lock, qm.version, qm.paused = collections.OrderedDict(), threading.RLock(), 0, False
+    qm.running_id, qm.worker_state, qm.logs, qm._dirty = None, "stopped", [], False
+    qm.worker = W()
+    qm._changed = lambda: None
+    a = qm.add("video", AppSettings().to_dict(), title="a", inputs=["a.mp4"])
+    b = qm.add("video", AppSettings().to_dict(), title="b", inputs=["b.mp4"])
+    assert calls == [("submit", a)]
+    qm._on_event({"t": "done", "job": a, "status": "error", "error": "CUDA error", "restart_worker": True})
+    assert calls == [("submit", a), ("stop", None), ("submit", b)]
+    assert qm.jobs[a]["status"] == "error" and qm.jobs[b]["status"] == "running"
+    qm._on_event({"t": "done", "job": b, "status": "error", "error": "ValueError"})
+    assert calls[-1] == ("submit", b)  # an ordinary error keeps the worker
+
+
+def test_graphs_dropped_after_any_unload():
+    """A CUDA graph captured beside another engine must not be replayed after that engine unloads (Linux A6000:
+    VRMBG-3.0 replay after SAM 3.1's unload -> unspecified launch failure): every engine re-captures."""
+    from rmbg_app.worker.runner import Runner
+
+    class Eng:
+        def __init__(self, single):
+            self.key, self.unloaded = "k", False
+            if single:
+                self._graph = object()
+            else:
+                self._graphs = {(1,): object()}
+
+        def unload(self):
+            self.unloaded = True
+
+    r = Runner(lambda e: None, None)
+    r._device = "cpu"
+    v, sam, ck, bir = Eng(True), Eng(False), Eng(False), Eng(False)
+    r.video, r.video_keys, r.birefnet = {"vrmbg3": v, "sam3": sam, "corridorkey_green": ck}, {}, bir
+    r.drop_video("sam3")
+    assert sam.unloaded and v._graph is None and ck._graphs == {} and bir._graphs == {}
+    v._graph, ck._graphs = object(), {(2,): object()}
+    r.free_for_video({"vrmbg3", "corridorkey_green"}, AppSettings(vram_preset="8 GB"))
+    assert bir.unloaded and v._graph is None and ck._graphs == {}
+    v._graph = object()
+    r.free_for_video({"vrmbg3"}, AppSettings(vram_preset="32 GB+"))  # nothing unloaded: graphs kept
+    assert v._graph is not None

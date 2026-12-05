@@ -204,6 +204,7 @@ class QueueManager:
 
     def _on_event(self, evt: dict):
         t = evt.get("t")
+        restart = t == "done" and bool(evt.get("restart_worker"))
         with self.lock:
             if t == "ready":
                 self.device = evt.get("device")
@@ -268,7 +269,12 @@ class QueueManager:
                     if self.running_id == j["id"]:
                         self.running_id = None
                     self.worker_state = "ready"
+            if restart:
+                self.worker_state = "stopped"
             self._changed()
+        if restart:
+            # the worker ends itself after a CUDA error: stop it now so the next job starts a fresh worker
+            self.worker.force_stop()
         if t in ("done", "exit", "ready"):
             self._dispatch()
 
