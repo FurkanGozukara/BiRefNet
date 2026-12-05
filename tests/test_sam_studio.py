@@ -535,3 +535,20 @@ def test_mam2_mattes_keep_only_their_own_object(tmp_path, picture):
     assert box[H // 3, W // 3] > 0.85                  # inside its own object
     assert box[H - 2, W - 2] < 0.01 and box[2, W - 2] < 0.01  # the 0.3 leak far away is gone
     assert out[2][H // 2, 4] > 0.85 and out[2][H // 2, W - 2] < 0.01
+
+
+def test_background_blur_keeps_the_subject_colour_out():
+    """Blur the background: no halo of the subject's colour in the background next to it."""
+    import torch
+
+    h, w = 40, 80
+    rgb = np.zeros((h, w, 3), np.uint8)
+    rgb[:, :40] = (40, 40, 200)      # background: blue
+    rgb[:, 40:] = (230, 200, 150)    # subject: beige
+    m = np.zeros((h, w), np.float32)
+    m[:, 40:] = 1.0
+    opts = fx.FxOptions(effect="blur_bg", strength=30)
+    frame, _a = fx.render(rgb, [m], [1], {1: "person"}, opts)
+    near = frame[h // 2, 36].astype(int)   # background, 4 px from the subject's edge
+    assert abs(near[0] - 40) < 8 and abs(near[2] - 200) < 8, near   # still blue, not mixed with beige
+    assert (frame[h // 2, 60] == rgb[h // 2, 60]).all()              # the subject stays sharp

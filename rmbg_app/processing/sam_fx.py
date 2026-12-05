@@ -135,6 +135,17 @@ def gaussian_blur(x: torch.Tensor, sigma: float) -> torch.Tensor:
     return y[0]
 
 
+def background_blur(x: torch.Tensor, u: torch.Tensor, sigma: float) -> torch.Tensor:
+    """The background blurred without the objects: a normalised blur of x * (1 - u). Blurring the whole frame
+    spread the subject's colour into the background around it (a beige halo round a speaker's shoulders)."""
+    w = (1.0 - u).clamp(0, 1)[None]
+    num = gaussian_blur(x * w, sigma)
+    den = gaussian_blur(w, sigma)
+    full = gaussian_blur(x, sigma)
+    # where (almost) no background is near, e.g. deep inside a big subject, keep the plain blur (hidden by u anyway)
+    return torch.where(den > 0.02, num / den.clamp_min(0.02), full)
+
+
 def morph(m: torch.Tensor, px: int) -> torch.Tensor:
     """m: [H, W] float in [0, 1]. px > 0 grows, px < 0 shrinks (square structuring element)."""
     if not px:
@@ -204,9 +215,11 @@ def render(rgb, masks: Sequence, ids: Sequence[int], labels: Optional[Dict[int, 
     if e in ("cutout", "remove"):
         src = rgb.cpu().numpy() if torch.is_tensor(rgb) else np.asarray(rgb)
         return src, (u if e == "cutout" else 1.0 - u).cpu().numpy()
-    if e in ("blur", "blur_bg"):
+    if e == "blur":
         b = gaussian_blur(x, max(1.0, float(opts.strength)) / 2.0)
-        out = b * u + x * (1 - u) if e == "blur" else x * u + b * (1 - u)
+        out = b * u + x * (1 - u)
+    elif e == "blur_bg":
+        out = x * u + background_blur(x, u, max(1.0, float(opts.strength)) / 2.0) * (1 - u)
     elif e == "pixelate":
         bs = max(2, int(opts.strength))
         small = F.interpolate(x[None], size=(max(1, h // bs), max(1, w // bs)), mode="area")
