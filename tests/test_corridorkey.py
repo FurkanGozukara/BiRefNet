@@ -228,5 +228,12 @@ def test_gpu_smoke_real_weights():
     eng.load({"weights": _weights()}, precision="fp16", screen="green", working_size=1024, fast=True)
     fg2, a2 = eng.key(rgb, prepare_hint(disk.astype(np.float32)))
     assert np.abs(a2 - a0).mean() < 2e-3
+    # pipelined video (GPU of frame i+1 overlapped with CPU despeckle of frame i) == per-frame key()
+    eng.fused_post = True
+    h = prepare_hint(disk.astype(np.float32))
+    single = [eng.key(rgb, h), eng.key(rgb[::-1].copy(), h[::-1].copy())]
+    piped = list(eng.key_video(iter([rgb, rgb[::-1].copy()]), iter([h, h[::-1].copy()]), total=2))
+    for (f_s, a_s), (f_p, a_p) in zip(single, piped):
+        assert np.array_equal(f_s, f_p) and np.array_equal(a_s, a_p)
     assert time.time() - t0 < 120
     eng.unload()

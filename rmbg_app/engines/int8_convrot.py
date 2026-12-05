@@ -369,17 +369,35 @@ def autotune_int8_layers(model: nn.Module, run: Callable[[], None], margin: floa
         groups.setdefault((rows, m.in_features, m.out_features, m.group, dt, m.bias is not None), []).append(n)
 
     def bench(fn):
+        """GPU time per call: 10 calls replayed as one CUDA graph (the engines replay graphs, so the Python launch
+        cost of the INT8 path must not count); eager timing if capture fails."""
         fn()
+        torch.cuda.synchronize()
+        run, per, graph = fn, 1, None
+        try:
+            side = torch.cuda.Stream()
+            side.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(side):
+                fn()
+            torch.cuda.current_stream().wait_stream(side)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                for _ in range(10):
+                    fn()
+            run, per = graph.replay, 10
+        except Exception:
+            graph = None
         torch.cuda.synchronize()
         best = float("inf")
         for _ in range(reps):
             a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
             a.record()
             for _ in range(5):
-                fn()
+                run()
             b.record()
             b.synchronize()
-            best = min(best, a.elapsed_time(b) / 5)
+            best = min(best, a.elapsed_time(b) / (5 * per))
+        del graph
         return best
 
     result, n_deq = {}, 0
@@ -403,7 +421,18 @@ def autotune_int8_layers(model: nn.Module, run: Callable[[], None], margin: floa
         del w, x
     if log:
         log(f"[INT8 ConvRot] autotune: {len(mods) - n_deq} layers on the INT8 kernel, {n_deq} on dequantized weights")
-    return {"layers": len(mods), "dequant": n_deq, "shapes": result}
+    return {"layers": len(mods), "dequant": n_deq, "shapes": result, "modes": int8_layer_modes(model)}
+
+
+def int8_layer_modes(model: nn.Module) -> Dict[str, str]:
+    return {n: m.mode for n, m in model.named_modules() if isinstance(m, Int8ConvRotLinear)}
+
+
+def set_int8_layer_modes(model: nn.Module, modes: Dict[str, str]) -> None:
+    """Re-applies a layer choice from autotune_int8_layers (e.g. when a working size comes back)."""
+    for n, m in model.named_modules():
+        if isinstance(m, Int8ConvRotLinear) and n in modes:
+            m.mode = modes[n]
 
 
 def set_compute_dtype(model: nn.Module, dtype: torch.dtype) -> None:

@@ -352,8 +352,11 @@ class Runner:
             if eng is not None:
                 eng.unload()
             eng = CorridorKeyEngine(self.device, log=log)
+            # fast path (same output as plain, about 1.4x with SageAttention: dev_work/corridorkey/REPORT.md 7b);
+            # the app's Attention backend picks Sage ("auto" / "sage") or exact SDPA
             eng.load(paths, precision, screen=key.rsplit("_", 1)[1], working_size=int(s.corridorkey_size),
-                     cuda_graphs=bool(s.cuda_graphs))
+                     cuda_graphs=bool(s.cuda_graphs), fast=True,
+                     attention="sage" if s.attention in ("auto", "sage") else "sdpa")
         else:
             raise ValueError(f"unknown video engine {key}")
         self.video[key] = eng

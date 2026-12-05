@@ -187,7 +187,7 @@ class VRMBG3Engine:
         arch.set_attention_mode(attention)
         arch.DCN["impl"] = "triton" if self.device.type == "cuda" and os.environ.get("RMBG_DCN", "triton") == "triton" else "torchvision"
         precision = self._resolve_precision(precision)
-        key = (os.path.abspath(weights), precision, bool(compile), bool(channels_last))
+        key = (os.path.abspath(weights), precision, bool(compile), bool(channels_last), bool(int8_autotune))
         self.cuda_graphs = bool(cuda_graphs) and self.device.type == "cuda"
         if self.key == key and self.model is not None:
             self.set_size(size)
@@ -308,9 +308,16 @@ class VRMBG3Engine:
         st["prev"].copy_(st["cur"])
         st["pa"].copy_(a)
 
+    def drop_graphs(self):
+        """Forget the captured CUDA graph; it is captured again on the next frame."""
+        self._graph = None
+
     def _autotune(self):
         """INT8 layer choice at the current size (first frame of a size, before graph capture); state kept."""
-        if not self.int8_autotune or self.size in self.autotune_info:
+        if not self.int8_autotune:
+            return
+        if self.size in self.autotune_info:
+            q8.set_int8_layer_modes(getattr(self.model, "_orig_mod", self.model), self.autotune_info[self.size]["modes"])
             return
         st = self._state
         snap = {k: v.clone() for k, v in st.items()}

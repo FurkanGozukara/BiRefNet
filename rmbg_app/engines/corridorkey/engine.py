@@ -196,7 +196,11 @@ class CorridorKeyEngine:
         self._fwd = model
         if compile and self.device.type == "cuda":
             self.compile_cache = _inductor_cache(compile_cache_dir)
-            self._fwd = torch.compile(model, mode=compile_mode, dynamic=False)
+            # CUDA graphs live only in self._graphs (the runner clears it after any unload); Inductor's own graph
+            # modes would keep captures elsewhere, so they are mapped to their no-cudagraph variants.
+            mode = {"reduce-overhead": "default",
+                    "max-autotune": "max-autotune-no-cudagraphs"}.get(compile_mode, compile_mode)
+            self._fwd = torch.compile(model, mode=mode, dynamic=False)
         self._pos_src = model.encoder.model.pos_embed.data.detach().clone()
         self._pos_grid = (g, g)
         self.model, self.key_id, self.precision = model, key, precision
@@ -422,18 +426,74 @@ class CorridorKeyEngine:
                   despill: float = 1.0, despeckle: bool = True, despeckle_size: int = 400,
                   refiner_scale: float = 1.0, total: Optional[int] = None, cancel=None,
                   progress: Optional[Callable[[str, float], None]] = None,
-                  solid_source: float = SOLID_SOURCE) -> Iterator[Tuple[np.ndarray, np.ndarray]]:
-        """Stream (fg, alpha) per frame from frame and hint iterators (bounded memory: one frame in flight)."""
+                  solid_source: float = SOLID_SOURCE, pipeline: bool = True) -> Iterator[Tuple[np.ndarray, np.ndarray]]:
+        """Stream (fg, alpha) per frame from frame and hint iterators (bounded memory: at most two frames in flight).
+
+        pipeline (CUDA + fused post): frame i+1's network runs on the GPU while frame i's despeckle connected
+        components run on the CPU; outputs are identical to key()."""
         t0 = time.time()
-        for i, (rgb, hint) in enumerate(zip(frames, hints)):
+        piped = pipeline and self.device.type == "cuda" and self.fused_post and fast_ops._HAS_TRITON
+        pending = None
+        n = 0
+        for rgb, hint in zip(frames, hints):
             if cancel is not None and cancel.is_set():
                 raise Cancelled()
-            yield self.key(rgb, hint, working_size, despill, despeckle, despeckle_size, refiner_scale,
-                           solid_source=solid_source)
-            if progress:
-                fps = (i + 1) / max(1e-6, time.time() - t0)
-                progress(f"CorridorKey frame {i + 1}{'/' + str(total) if total else ''} ({fps:.1f} fps)",
-                         (i + 1) / total if total else 0.0)
+            if not piped:
+                out = self.key(rgb, hint, working_size, despill, despeckle, despeckle_size, refiner_scale,
+                               solid_source=solid_source)
+            else:
+                job = self._submit(rgb, hint, working_size, refiner_scale, despeckle, despeckle_size)
+                out = None if pending is None else self._finish(pending, despill, solid_source)
+                pending = job
+            if out is not None:
+                n += 1
+                yield out
+                self._progress(progress, n, total, t0)
+        if pending is not None:
+            yield self._finish(pending, despill, solid_source)
+            self._progress(progress, n + 1, total, t0)
+
+    @staticmethod
+    def _progress(progress, n, total, t0):
+        if progress:
+            fps = n / max(1e-6, time.time() - t0)
+            progress(f"CorridorKey frame {n}{'/' + str(total) if total else ''} ({fps:.1f} fps)",
+                     n / total if total else 0.0)
+
+    @torch.inference_mode()
+    def _submit(self, rgb, hint, working_size, refiner_scale, despeckle, despeckle_size) -> dict:
+        """GPU part of one frame: network, resize to the source size, async copy of the despeckle threshold map."""
+        a, f, sizes = self.forward_raw([rgb], [hint], working_size, refiner_scale)
+        src, self._src = self._src[0], []
+        H, W = sizes[0]
+        down = a.shape[-2] > H or a.shape[-1] > W
+        af = torch.cat([a, f], 1)
+        if af.shape[-2:] != (H, W):
+            af = F.interpolate(af, size=(H, W), mode="bilinear", align_corners=False, antialias=down)
+        job = {"alpha": af[:, 0:1], "fg": af[:, 1:4], "src": src, "size": (H, W), "host": None}
+        if despeckle and despeckle_size > 0:
+            s = min(1.0, float(self.despeckle_res) / max(H, W))
+            a_s = af[:, 0:1] if s >= 1.0 else F.interpolate(af[:, 0:1], scale_factor=s, mode="area")
+            bins = (a_s > 0.5).to(torch.uint8)
+            host = torch.empty(bins.shape, dtype=torch.uint8, pin_memory=True)
+            host.copy_(bins, non_blocking=True)
+            ev = torch.cuda.Event()
+            ev.record()
+            job.update(host=host, event=ev, scale=s, area=despeckle_size * s * s)
+        return job
+
+    @torch.inference_mode()
+    def _finish(self, job, despill, solid_source):
+        safe = None
+        if job["host"] is not None:
+            job["event"].synchronize()
+            s = job["scale"]
+            safe = color.despeckle_from_bins(job["host"].numpy(), job["area"], 25 * s, 5 * s, self.device)
+            if safe.shape[-2:] != job["size"]:
+                safe = F.interpolate(safe, size=job["size"], mode="bilinear", align_corners=False)
+        fg8, al = fast_ops.fused_post(job["fg"], job["alpha"], job["src"], safe, solid_source, despill,
+                                      color.SCREEN_CHANNEL[self.screen])
+        return fg8.cpu().numpy(), al.cpu().numpy()
 
     @staticmethod
     def auto_screen(rgb, hint=None) -> Optional[str]:

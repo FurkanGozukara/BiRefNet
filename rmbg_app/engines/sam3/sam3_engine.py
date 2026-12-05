@@ -117,7 +117,7 @@ class SAM3Engine:
 
     # ------------------------------------------------------------------ lifecycle
     def load(self, paths: dict, precision: str = "fp16", attention: str = "auto", cuda_graphs: bool = True,
-             compile: bool = False):
+             compile: bool = False, int8_autotune: bool = False):
         """paths: {"model": hosted half safetensors or the original .pt, "tokenizer": tokenizer.json, optional
         "int8": *_int8_convrot.safetensors (complete model: INT8 ConvRot ViT linears + fp16 rest; "model" is then
         not read)}. precision: fp32 | bf16 | fp16 | int8. Fallbacks: no INT8 -> FP16, no BF16 -> FP16, CPU -> FP32.
@@ -125,7 +125,10 @@ class SAM3Engine:
         torch SDPA for fp32) | int8 | cudnn | sdpa. The backend is process-wide (one SAM 3.1 engine per process).
         cuda_graphs: replay the per-frame image backbone (ViT + neck heads, fixed 1008 px input) and the steady-state
         tracker step as CUDA graphs.
-        compile: torch.compile (Inductor) of the ViT trunk, cached on disk (vrmbg3_engine.compile_cache_dir())."""
+        compile: torch.compile (Inductor) of the ViT trunk, cached on disk (vrmbg3_engine.compile_cache_dir()).
+        int8_autotune: INT8 only; per ViT linear shape keep the INT8 kernel or use the INT8 weights dequantized to the
+        compute dtype, whichever is faster on this GPU (one dummy 1008 px frame at load, about 10 s). Off by default:
+        on the RTX 5090 all 112 ViT linears stay on the INT8 kernel when timed under CUDA graphs."""
         t0 = time.time()
         precision = (precision or "fp16").lower()
         want_int8 = precision == "int8"
@@ -189,6 +192,13 @@ class SAM3Engine:
         self._graph_counts = {}
         self._graph_pool = None
         self._trunk_fn = None
+        self.autotune_info = {}
+        if want_int8 and int8_autotune and self.device.type == "cuda":
+            dummy = torch.zeros(1, 3, IMAGE_SIZE, IMAGE_SIZE, device=self.device, dtype=self.dtype)
+            with torch.inference_mode():
+                self.autotune_info = q8.autotune_int8_layers(
+                    model, lambda: self._features_impl(dummy, ("interactive", "propagation")), log=self.log)
+            del dummy
         if compile and self.device.type == "cuda":
             from ..vrmbg3_engine import enable_compile_cache
 
@@ -201,6 +211,11 @@ class SAM3Engine:
         self.load_seconds = time.time() - t0
         self.log(f"[SAM3] loaded SAM 3.1 ({self.precision}, {self.attention} attention) in {self.load_seconds:.1f}s")
         return self
+
+    def drop_graphs(self):
+        """Forget every captured CUDA graph (and its pool); they are captured again on next use."""
+        self._graphs = {}
+        self._graph_pool = None
 
     def unload(self):
         self.model = None
@@ -256,7 +271,7 @@ class SAM3Engine:
         entry = self._graphs.get(key)
         if entry is None:
             try:
-                if self._graph_pool is None:
+                if self._graph_pool is None or not self._graphs:  # all graphs dropped (Runner.drop_graphs): new pool
                     self._graph_pool = torch.cuda.graph_pool_handle()
                 sx = x.clone()
                 side = torch.cuda.Stream(self.device)
@@ -298,7 +313,7 @@ class SAM3Engine:
             if n < 2:
                 return None
             try:
-                if self._graph_pool is None:
+                if self._graph_pool is None or not self._graphs:  # all graphs dropped (Runner.drop_graphs): new pool
                     self._graph_pool = torch.cuda.graph_pool_handle()
                 static = [t.clone() for t in inputs]
                 side = torch.cuda.Stream(self.device)
@@ -331,7 +346,7 @@ class SAM3Engine:
         m = self.model
         neck = m.detector.backbone.vision_backbone
         with self._autocast():
-            trunk = (self._trunk_fn or neck.trunk)(x.to(self.dtype))
+            trunk = (self._trunk_fn if self._trunk_fn is not None else neck.trunk)(x.to(self.dtype))
             out = neck.run_heads(trunk, heads)
             feats = {"neck": out}
             if "interactive" in out and "propagation" in out:

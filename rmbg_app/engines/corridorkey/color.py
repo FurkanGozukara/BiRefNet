@@ -65,16 +65,22 @@ def despeckle_mask(alpha: torch.Tensor, area_px: float, dilation_px: float, blur
     dilate, blur, multiply. Components are found exactly with OpenCV on the CPU at this tensor's resolution."""
     import cv2
 
-    b = alpha.shape[0]
-    keep = torch.empty_like(alpha, dtype=torch.float32)
     bins = (alpha > 0.5).to(torch.uint8).cpu().numpy()
-    for i in range(b):
-        m = bins[i, 0]
-        n, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
-        good = np.zeros(n, dtype=np.uint8)
+    return despeckle_from_bins(bins, area_px, dilation_px, blur_px, alpha.device)
+
+
+def despeckle_from_bins(bins: np.ndarray, area_px: float, dilation_px: float, blur_px: float,
+                        device) -> torch.Tensor:
+    """despeckle_mask() from an already thresholded uint8 [B,1,h,w] host array (lets video overlap the CPU part)."""
+    import cv2
+
+    keep = np.empty(bins.shape, dtype=np.float32)
+    for i in range(bins.shape[0]):
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(np.ascontiguousarray(bins[i, 0]), connectivity=8)
+        good = np.zeros(n, dtype=np.float32)
         good[1:] = stats[1:, cv2.CC_STAT_AREA] >= max(1.0, area_px)
-        keep[i, 0] = torch.from_numpy(good[labels].astype(np.float32))
-    keep = _dilate(keep, int(round(dilation_px)))
+        keep[i, 0] = good[labels]
+    keep = _dilate(torch.from_numpy(keep).to(device), int(round(dilation_px)))
     return _gaussian_blur(keep, int(round(blur_px))).clamp_(0, 1)
 
 

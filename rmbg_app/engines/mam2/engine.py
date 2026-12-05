@@ -235,8 +235,9 @@ class MAM2Engine:
         self.key = None
         self.tracker_resize = "gpu"   # "gpu" (bicubic antialias, rounded like PIL) or "pil" (upstream-exact)
         self.cuda_graph = True        # replay the image encoder from a captured CUDA graph
-        self.fold_bn = False          # fold the matter's BatchNorms into its convs at load time
-        self.channels_last = False    # NHWC layout for the matter's detail-capture convs
+        self.fold_bn = True           # fold the matter's BatchNorms into its convs at load time (exact)
+        self.channels_last = True     # NHWC layout for the matter's patch embedding and detail-capture convs
+        self.int8_matter = False      # precision int8: also quantize the matter (measured slower, so off)
         self.int8_scope = "trunk"     # on-the-fly INT8 from a half file: "trunk" or "wide" (+ memory attention)
         self.sdpa_backend = None      # None (PyTorch's choice) or "cudnn" (cuDNN attention first)
         self._graph = None
@@ -244,9 +245,9 @@ class MAM2Engine:
         self._std = None
         self.compiled = False
 
-    def enable_compile(self, cache_dir: Optional[str] = None, parts=("image_encoder", "memory_attention", "matter")):
-        """torch.compile (Inductor) of the image encoder (then captured in the CUDA graph), the memory attention and
-        the matter (dynamic shapes: the routed token count changes per frame). The Inductor / FX graph cache is kept
+    def enable_compile(self, cache_dir: Optional[str] = None, parts=("image_encoder", "memory_attention")):
+        """torch.compile (Inductor) of the image encoder (then captured in the CUDA graph) and the memory attention.
+        "matter" may be added to ``parts`` but measured 2.5x slower (dynamic shapes from the per-frame token routing). The Inductor / FX graph cache is kept
         in ``cache_dir`` (default $RMBG_COMPILE_CACHE or <temp>/rmbg_inductor_cache) so only the first run compiles.
         CUDA only; call after load()."""
         if self.device.type != "cuda" or self.tracker is None or self.compiled:
@@ -305,7 +306,9 @@ class MAM2Engine:
         dt = self.dtype
         with torch.device("meta"):
             model = builder()
-        if is_int8 and precision == "int8":
+        if builder is build_matter and not self.int8_matter:
+            select = _select_none
+        if is_int8 and precision == "int8" and select is not _select_none:
             _materialize(model, check=False)  # non-persistent buffers first: load_quantized rejects leftover meta
             q8.load_quantized(model, sd, compute_dtype=dt, strict=True, assign=True)
         else:
@@ -340,7 +343,7 @@ class MAM2Engine:
     def load(self, paths: Dict[str, str], precision: str = "bf16"):
         """paths: {"main": mam2_main_*.safetensors | mam2_main.pt, "matter": mam2_matter_*.safetensors | .pth}.
 
-        precision: int8 (INT8 ConvRot Hiera + MEMatte linears, BF16 elsewhere), bf16 (upstream default), fp16, fp32,
+        precision: int8 (INT8 ConvRot Hiera-L trunk linears, quantized on load from a half file; BF16 elsewhere), bf16 (upstream default), fp16, fp32,
         auto (= bf16; INT8 is quantized on the fly from a half file and measured no faster). Falls back: no INT8 kernels -> bf16; no BF16 -> fp16; CPU -> fp32.
         """
         precision = self._resolve_precision(precision)
@@ -374,6 +377,10 @@ class MAM2Engine:
         self.key = key
         self.log(f"[MAM2] loaded {os.path.basename(paths['main'])} + {os.path.basename(paths['matter'])} "
                  f"({precision}) in {time.time() - t0:.1f}s")
+
+    def drop_graphs(self):
+        """Forget the captured CUDA graph (the image encoder's, kept only in ``_graph``); re-captured on next use."""
+        self._graph = None
 
     def unload(self):
         self.tracker = None
@@ -762,6 +769,10 @@ class _ModelView:
 
     def __getattr__(self, name):
         return getattr(self._m, name)
+
+
+def _select_none(name: str, lin: nn.Linear) -> bool:
+    return False
 
 
 def _materialize(model: nn.Module, check: bool = True):
