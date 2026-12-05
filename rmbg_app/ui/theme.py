@@ -51,7 +51,7 @@ CSS = r"""
   --rm-card: #111624; --rm-card-2: #0d1220; --rm-border: #1d2638; --rm-text: #e6e9f2; --rm-muted: #94a3b8;
   --rm-soft: rgba(139,92,246,.12); --rm-soft-2: rgba(139,92,246,.22); --rm-check-a: #1a2133; --rm-check-b: #232c42;
 }
-.gradio-container { max-width: 1680px !important; margin: 0 auto !important; overflow: clip !important; }
+.gradio-container { width: 100% !important; max-width: 1680px !important; margin: 0 auto !important; overflow: clip !important; }
 footer { display: none !important; }
 
 /* ---------------- hero */
@@ -147,8 +147,11 @@ button.rm-small { font-weight: 650 !important; border-radius: 10px !important; }
   background-size: 22px 22px !important; background-position: 0 0, 0 11px, 11px -11px, -11px 0 !important; }
 
 /* softer frames around the image areas (Gradio draws a 2.5px dark border in light mode) */
-.block.rm-checker { border: 1.5px dashed var(--rm-border) !important; border-radius: 14px !important; }
-.dark .block.rm-checker { border-color: #2a3550 !important; }
+/* Gradio 6.33: a Group resets its children to `border: medium none currentcolor`, and Image / Gallery / File blocks
+   set an inline border-style, which turns that reset into a thick text-coloured frame. Give those frames our colour. */
+.gr-group .block[style*="border-style"] { border-width: 1.5px !important; border-color: var(--rm-border) !important; border-radius: 14px !important; }
+.dark .gr-group .block[style*="border-style"] { border-color: #2a3550 !important; }
+.block.rm-checker { border-style: dashed !important; }
 
 /* background swatches */
 .rm-swatches .wrap { display: flex !important; flex-wrap: wrap; gap: 6px !important; }
