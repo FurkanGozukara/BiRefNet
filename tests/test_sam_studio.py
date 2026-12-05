@@ -4,6 +4,7 @@ import sys
 import threading
 from pathlib import Path
 
+import av
 import numpy as np
 import pytest
 from PIL import Image
@@ -392,3 +393,69 @@ def test_one_object_two_concepts_keeps_best_label():
             {"label": "hat", "score": 0.7, "mask": hat, "concept": True}]
     kept = sj._drop_cross_concept_duplicates(dets)
     assert [d["label"] for d in kept] == ["shield", "person", "hat"]
+
+
+class ShotSAM(FakeSAM):
+    """Records every tracking run; each run finds its own object 1 (a person) by text."""
+
+    def track_video(self, frames, prompts, mode="selected", cancel=None, num_frames=None, **kw):
+        self.runs = getattr(self, "runs", []) + [(mode, [dict(p) for p in prompts], num_frames)]
+        return self._shot(frames, prompts)
+
+    def _shot(self, frames, prompts):
+        self.obj_info = {1: {"text": "person"}}
+        for i, _rgb in list(frames):
+            yield i, {1: LEFT.copy()}
+
+
+def test_run_video_tracks_each_shot_on_its_own(tmp_path, clip, monkeypatch):
+    """A hard cut starts a fresh tracker (concepts found again), numbers stay unique over the shots."""
+    r = FakeRunner()
+    r.sam = ShotSAM()
+    cut = N // 2
+    monkeypatch.setattr(sj.StudioJob, "scene_cuts", lambda self, src, a, b: [cut])
+    extra = {"media": "video", "concepts": ["person"], "keep": None, "frame_index": 0}
+    out = sj.StudioJob(r, _job(tmp_path, "sam_run", [clip], extra, sam_effect="highlight", sam_detect_every=5,
+                               sam_exports=["effect", "json"], audio_codec="none")).run()
+    assert [(m, n) for m, _p, n in r.sam.runs] == [("all_instances", cut), ("all_instances", N - cut)]
+    assert r.sam.runs[1][1] == [{"frame_index": 0, "obj_id": 1, "text": "person"}]
+    assert out["frames"] == N and out["objects"] == 2 and out["labels"] == ["person"]
+    js = json.loads(Path(r.items()[-1]["outputs"]["json"]).read_text())
+    assert set(js["objects"]) == {"1", "2"}
+    assert any("1 scene cut(s)" in m for t, m in r.events if t == "log")
+
+
+def test_run_video_without_cuts_is_one_run(tmp_path, clip, monkeypatch):
+    r = FakeRunner()
+    r.sam = ShotSAM()
+    monkeypatch.setattr(sj.StudioJob, "scene_cuts", lambda self, src, a, b: [])
+    extra = {"media": "video", "concepts": ["person"], "keep": [1], "frame_index": 3}
+    out = sj.StudioJob(r, _job(tmp_path, "sam_run", [clip], extra, sam_effect="pixelate", sam_exports=["effect"],
+                               audio_codec="none")).run()
+    assert len(r.sam.runs) == 1 and r.sam.runs[0][0] == "selected" and r.sam.runs[0][1][0]["frame_index"] == 3
+    assert out["frames"] == N and out["labels"] == ["person"]
+
+
+def test_scene_cuts_finds_a_hard_cut(tmp_path):
+    from rmbg_app.engines.vrmbg3_engine import SceneCutDetector  # noqa: F401  (the detector the Studio uses)
+
+    p = tmp_path / "cut.mp4"
+    with av.open(str(p), "w") as c:
+        vs = c.add_stream("libx264", rate=25)
+        vs.width, vs.height, vs.pix_fmt = 64, 48, "yuv444p"
+        vs.options = {"qp": "0", "preset": "ultrafast"}
+        for i in range(20):
+            img = np.zeros((48, 64, 3), np.uint8)
+            if i < 10:
+                img[:, :32] = (200, 40, 40)
+                img[:, 32:] = (20, 20, 20)
+            else:
+                img[:24] = (30, 160, 220)
+                img[24:] = (240, 240, 240)
+            for pkt in vs.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
+                c.mux(pkt)
+        for pkt in vs.encode(None):
+            c.mux(pkt)
+    job = sj.StudioJob(FakeRunner(), _job(tmp_path, "sam_run", [p], {"media": "video", "concepts": ["x"]}))
+    assert job.scene_cuts(str(p), 0, 20) == [10]
+    assert job.scene_cuts(str(p), 12, 20) == []

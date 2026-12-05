@@ -302,6 +302,69 @@ class StudioJob:
                 "per_image_s": round((time.time() - t0) / max(1, len(paths)), 3)}
 
     # --------------------------------------------------------------- video
+    def scene_cuts(self, src: str, a: int, b: int) -> List[int]:
+        """Source frames in (a, b) that start a new shot (VRMBG-3.0's tested hard-cut detector, CPU)."""
+        from ..engines.vrmbg3_engine import SceneCutDetector
+        from .video_job import FramePump
+
+        det, cuts = SceneCutDetector(), []
+        self.r.state(self.jid, "process", "Looking for scene cuts", 0.0)
+        pump = FramePump(src, a, b, 1)
+        try:
+            for i, rgb in pump:
+                self.r.check_cancel()
+                if det(rgb):
+                    cuts.append(a + i)
+        finally:
+            pump.stop()
+        return cuts
+
+    def track_shots(self, sam, src: str, a: int, b: int, k: int, cuts: List[int], prompts: list, mode: str,
+                    concepts: List[str], labels: Dict[int, str]):
+        """SAM 3.1 tracking of frames [a, b) one shot at a time. A tracker carried over a hard cut pastes the last
+        shot's objects onto the new one (speckled masks, many duplicate labels), so every shot starts fresh: the
+        picked shot with the prompts, the others with the concepts as text prompts (clicked objects end with their
+        shot). Yields (frame - a, {object id: mask}); numbers stay unique over the shots; ``labels`` is filled in
+        place as objects appear. Without cuts this is the plain single tracking run."""
+        from .video_job import FramePump
+
+        s = self.s
+        base = dict(labels)
+        labels.clear()
+        bounds = [a] + [c for c in cuts if a < c < b] + [b]
+        offset = 0
+        for s0, s1 in zip(bounds[:-1], bounds[1:]):
+            n = s1 - s0
+            picked = s0 <= k < s1
+            if picked:
+                pr, md = [dict(p, frame_index=k - s0) for p in prompts], mode
+            elif concepts and not self.extra.get("exemplar"):
+                pr, md = [{"frame_index": 0, "obj_id": 1, "text": c} for c in concepts], "all_instances"
+            else:
+                pr, md = None, mode
+            if not pr:
+                for i in range(n):
+                    yield s0 - a + i, {}
+                continue
+            gen = sam.track_video(FramePump(src, s0, s1, 1), pr, mode=md, cancel=self.r.cancel, num_frames=n,
+                                  score_threshold=float(s.sam_score), new_object_threshold=float(s.sam_new_threshold),
+                                  detect_every=max(1, int(s.sam_detect_every) or 1),
+                                  max_objects=int(s.sam_max_objects), non_overlap=bool(s.sam_non_overlap),
+                                  return_torch=True)
+            st = _gen_self(gen)
+            top = 0
+            for i, masks in gen:
+                for oid in masks:
+                    if oid + offset not in labels:
+                        info = (getattr(st, "obj_info", None) or {}).get(oid) or {}
+                        name = (base.get(oid) if picked else None) or info.get("text")
+                        if name:
+                            labels[oid + offset] = name
+                if masks:
+                    top = max(top, max(int(o) for o in masks))
+                yield s0 - a + i, {int(o) + offset: m for o, m in masks.items()}
+            offset += top
+
     def run_video(self) -> dict:
         from ..processing import encoding as enc
         from ..processing.video import VideoOutputs, probe
@@ -379,13 +442,13 @@ class StudioJob:
             tracked = mam.track_video(_reader(src, a, b), prompts, matter_max_size=self.matter_size(),
                                       cancel=self.r.cancel, num_frames=total, output="torch")
         else:
-            tracked = sam.track_video(FramePump(src, a, b, 1), prompts, mode=mode, cancel=self.r.cancel,
-                                      num_frames=total, score_threshold=float(s.sam_score),
-                                      new_object_threshold=float(s.sam_new_threshold),
-                                      detect_every=max(1, int(s.sam_detect_every) or 1),
-                                      max_objects=int(s.sam_max_objects), non_overlap=bool(s.sam_non_overlap),
-                                      return_torch=True)
-        run_state = _gen_self(tracked)
+            cuts = self.scene_cuts(src, a, b) if (s.video_scene_reset and total > 1) else []
+            if cuts:
+                self.log(f"[Studio] {len(cuts)} scene cut(s): each shot is followed on its own"
+                         + (" (the concepts are found again in every shot)" if concepts and not e.get("exemplar")
+                            else " (the picked objects end with their shot)"))
+            tracked = self.track_shots(sam, src, a, b, k, cuts, prompts, mode, concepts, labels)
+        run_state = _gen_self(tracked) if soft else None  # the SAM 3.1 shots name their objects in track_shots
         pump = FramePump(src, a, b, 1)
         started, done, seen = time.time(), 0, set()
         zero = np.zeros((h, w), np.uint8)
