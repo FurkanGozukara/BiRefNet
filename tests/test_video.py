@@ -232,3 +232,16 @@ def test_temporal_smoother_torch_cuda():
     sm(a)
     out = sm(a * 0.98)
     assert isinstance(out, torch.Tensor) and out.is_cuda and out.shape == (32, 32)
+
+
+def test_ffmpeg_start_runs_no_python_in_the_child(monkeypatch):
+    """No preexec_fn on Linux (it can deadlock between fork and exec in a threaded GPU worker); the priority is
+    lowered from the parent after the start."""
+    monkeypatch.setattr(vid.sys, "platform", "linux")
+    assert "preexec_fn" not in vid._popen_kwargs(True) and vid._popen_kwargs(True) == {}
+    calls = []
+    monkeypatch.setattr(vid.os, "PRIO_PROCESS", 0, raising=False)
+    monkeypatch.setattr(vid.os, "getpriority", lambda which, who: 2, raising=False)
+    monkeypatch.setattr(vid.os, "setpriority", lambda which, who, prio: calls.append((who, prio)), raising=False)
+    vid._lower_priority(type("P", (), {"pid": 4321})())
+    assert calls == [(4321, 12)]

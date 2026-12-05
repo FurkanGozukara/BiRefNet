@@ -92,12 +92,24 @@ def ffmpeg_path() -> str | None:
 
 
 def _popen_kwargs(low_priority: bool = True) -> dict:
+    """Windows: no console window, below-normal priority. Elsewhere nothing: never a preexec_fn, which runs Python
+    in the child between fork and exec and can deadlock in a process with many threads (a GPU job hung there for
+    an hour); lower the priority with _lower_priority(proc) after the start instead."""
     if sys.platform == "win32":
         flags = _NO_WINDOW | (_BELOW_NORMAL if low_priority else 0)
         return {"creationflags": flags}
-    if low_priority:
-        return {"preexec_fn": lambda: os.nice(10)}
     return {}
+
+
+def _lower_priority(proc) -> None:
+    """Linux / macOS: ffmpeg 10 steps nicer than this process (set from here, after the start)."""
+    if sys.platform == "win32" or not hasattr(os, "setpriority"):
+        return
+    try:
+        cur = os.getpriority(os.PRIO_PROCESS, 0)
+        os.setpriority(os.PRIO_PROCESS, proc.pid, min(19, cur + 10))
+    except OSError:
+        pass
 
 
 def ffmpeg_encoders() -> set[str]:
@@ -326,6 +338,7 @@ class _FFmpegSink(_ThreadedSink):
         self._log = tempfile.TemporaryFile()
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._log,
                                      **_popen_kwargs(True))
+        _lower_priority(self.proc)
         self.start()
 
     def _consume(self, item):
