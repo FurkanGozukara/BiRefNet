@@ -1,0 +1,479 @@
+"""Job execution inside the GPU worker process.
+
+Pipeline per batch job: decode threads (prefetch) -> GPU inference (BiRefNet batch / RMBG-3.0 staged)
+-> matte ops + composition (GPU for large images) -> save threads. Events go to the UI through `emit`.
+"""
+from __future__ import annotations
+
+import gc
+import os
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+import numpy as np
+from PIL import Image
+
+from .. import catalog, vram
+from ..config import MODELS_DIR, TEMP_DIR
+from ..settings import AppSettings
+
+Emit = Callable[[dict], None]
+
+
+class JobCancelled(Exception):
+    pass
+
+
+def _post_settings(s: AppSettings):
+    from ..processing.postprocess import PostSettings
+
+    return PostSettings.from_dict({
+        "threshold": s.threshold, "sensitivity": s.sensitivity, "offset_px": s.offset_px, "feather_px": s.feather_px,
+        "fill_holes": s.fill_holes, "remove_specks": s.remove_specks, "invert": s.invert,
+        "refine_foreground": s.refine_foreground, "refine_radius": s.refine_radius,
+        "background": s.background, "bg_color": s.bg_color, "bg_image": s.bg_image or None, "bg_blur": s.bg_blur,
+        "shadow": s.shadow, "shadow_opacity": s.shadow_opacity, "crop_to_subject": s.crop_to_subject,
+        "crop_padding_pct": s.crop_padding_pct, "square_canvas": s.square_canvas,
+        "keep_source_alpha": s.keep_source_alpha, "output_format": s.output_format, "jpg_quality": s.jpg_quality,
+        "save_cutout": s.save_cutout, "save_mask": s.save_mask, "save_overlay": s.save_overlay,
+    })
+
+
+def image_files(folder: str, recursive: bool) -> List[Path]:
+    from ..processing.postprocess import supported_input_extensions
+
+    exts = {e.lower() for e in supported_input_extensions()}
+    root = Path(folder)
+    it = root.rglob("*") if recursive else root.glob("*")
+    return sorted(p for p in it if p.is_file() and p.suffix.lower() in exts)
+
+
+class Runner:
+    def __init__(self, emit: Emit, cancel):
+        self.emit = emit
+        self.cancel = cancel
+        self.birefnet = None
+        self.rmbg3 = None
+        self.rmbg3_key = None
+        self._device = None
+
+    # ------------------------------------------------------------------ helpers
+    @property
+    def device(self) -> str:
+        if self._device is None:
+            import torch
+
+            self._device = "cuda" if torch.cuda.is_available() else "cpu"
+        return self._device
+
+    def log(self, msg: str, job: Optional[str] = None):
+        print(msg, flush=True)
+        self.emit({"t": "log", "job": job, "msg": msg})
+
+    def check_cancel(self):
+        if self.cancel.is_set():
+            raise JobCancelled()
+
+    def state(self, job: str, phase: str, msg: str, frac: float = 0.0, eta: Optional[float] = None, **extra):
+        self.emit({"t": "state", "job": job, "phase": phase, "msg": msg, "frac": float(frac), "eta": eta, **extra})
+
+    def resolve_precision(self, s: AppSettings, model: catalog.ModelInfo) -> str:
+        from ..engines import int8_convrot as q8
+
+        p = s.precision
+        if model.family == "rmbg3":
+            return "int8" if p in ("auto", "int8") else "bf16"
+        if p == "auto":
+            p = model.default_precision
+        if p == "int8" and (self.device != "cuda" or not q8.int8_supported()[0]):
+            p = "fp16" if self.device == "cuda" else "fp32"
+        if self.device != "cuda":
+            p = "fp32"
+        return p
+
+    def ensure_files(self, job: str, model_id: str, precision: str, te_precision: str = "int8", offline=False):
+        from ..downloader import DownloadCancelled, ensure_files, is_file_ready
+
+        specs = catalog.files_for(model_id, precision, te_precision)
+        missing = [sp for sp in specs if not is_file_ready(sp)]
+        if not missing:
+            return
+        total = sum(sp.size for sp in missing)
+        self.state(job, "download", f"Downloading {len(missing)} file(s), {total / 1e9:.2f} GB (first use only)", 0.0)
+
+        def prog(d: dict):
+            self.emit({"t": "dl", "job": job, **{k: d.get(k) for k in ("file", "done_bytes", "total_bytes",
+                                                                       "speed_bps", "eta_s", "phase", "index", "count")}})
+            if self.cancel.is_set():
+                pass
+
+        try:
+            ensure_files(missing, progress=prog, cancel=self.cancel, offline=offline)
+        except DownloadCancelled:
+            raise JobCancelled()
+
+    def _free_other(self, family: str):
+        import torch
+
+        tier = vram.effective_tier("Auto")
+        if family == "birefnet" and self.rmbg3 is not None and tier < 24:
+            self.rmbg3.unload()
+            self.rmbg3 = None
+            self.rmbg3_key = None
+        if family == "rmbg3" and self.birefnet is not None and tier < 24:
+            self.birefnet.unload()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def get_engine(self, job: str, s: AppSettings, model: catalog.ModelInfo, precision: str):
+        """Load (or reuse) the engine for model at precision. Returns (engine, opts)."""
+        self.state(job, "load", f"Loading {model.label} ({precision.upper()})", 0.0)
+        self._free_other(model.family)
+        tier_preset = vram.preset_tier(s.vram_preset)
+        if model.family == "birefnet":
+            from ..engines.birefnet_engine import BiRefNetEngine, BiRefNetOptions
+
+            if self.birefnet is None:
+                self.birefnet = BiRefNetEngine(self.device, log=lambda m: self.log(m, job))
+            spec = catalog.birefnet_file(model.id, precision)
+            self.birefnet.load(spec.dest, precision, "sdpa" if s.attention != "manual" else "manual", model.backbone)
+            if s.resolution_mode == "Custom":
+                size = (max(32, s.custom_width // 32 * 32), max(32, s.custom_height // 32 * 32))
+            elif s.resolution_mode == "Original size":
+                size = None
+            else:
+                size = model.default_size
+            tier = vram.effective_tier(s.vram_preset)
+            if s.batch_size > 0:
+                bs = s.batch_size
+            elif size is None:
+                bs = 1
+            else:
+                bs = vram.birefnet_batch(tier, size[0], size[1], lite=model.backbone == "swin_v1_t")
+            opts = BiRefNetOptions(precision=precision, size=size, max_side=s.max_side, batch_size=bs,
+                                   compile=s.torch_compile, cuda_graphs=s.cuda_graphs)
+            return self.birefnet, opts
+        from ..engines.rmbg3_engine import RMBG3Engine, RMBG3Options, paths_from_models_dir
+
+        key = (precision, s.rmbg3_te_precision)
+        if self.rmbg3 is not None and self.rmbg3_key != key:
+            self.rmbg3.unload()
+            self.rmbg3 = None
+        if self.rmbg3 is None:
+            paths = paths_from_models_dir(MODELS_DIR, "int8" if precision == "int8" else "bf16", s.rmbg3_te_precision)
+            self.rmbg3 = RMBG3Engine(paths, self.device, log=lambda m: self.log(m, job))
+            self.rmbg3_key = key
+        opts = RMBG3Options(steps=s.rmbg3_steps, megapixels=s.rmbg3_megapixels, seed=s.rmbg3_seed,
+                            attention=s.attention, residency=s.rmbg3_residency, blocks_on_gpu=s.rmbg3_blocks_on_gpu,
+                            vram_budget_gb=float(tier_preset or 0))
+        self.rmbg3.load(opts)
+        self.rmbg3.apply_plan(self.rmbg3.make_plan(opts))
+        if not self.rmbg3._warm:
+            self.state(job, "load", "Warming up RMBG-3.0 (once per session)", 0.0)
+            self.rmbg3.warmup(opts)
+        return self.rmbg3, opts
+
+    def predict(self, engine, opts, pil_images, progress=None):
+        from ..engines.birefnet_engine import Cancelled as C1
+        from ..engines.rmbg3_engine import Cancelled as C2
+
+        try:
+            return engine.predict(pil_images, opts, progress=progress, cancel=self.cancel)
+        except (C1, C2):
+            raise JobCancelled()
+
+    # ------------------------------------------------------------------ jobs
+    def run(self, job: dict):
+        jid = job["id"]
+        self.cancel.clear()
+        t0 = time.time()
+        try:
+            kind = job["kind"]
+            if kind in ("images", "folder"):
+                summary = self.run_images(job)
+            elif kind == "video":
+                summary = self.run_video(job)
+            elif kind == "compare":
+                summary = self.run_compare(job)
+            elif kind == "download":
+                summary = self.run_download(job)
+            elif kind == "unload":
+                summary = self.unload_all()
+            else:
+                raise ValueError(f"unknown job kind {kind}")
+            summary["seconds"] = round(time.time() - t0, 2)
+            self.emit({"t": "done", "job": jid, "status": "done", "summary": summary})
+        except JobCancelled:
+            self.emit({"t": "done", "job": jid, "status": "cancelled", "summary": {"seconds": round(time.time() - t0, 2)}})
+        except Exception as exc:  # report every failure to the UI
+            tb = traceback.format_exc()
+            print(tb, flush=True)
+            msg = _friendly_error(exc)
+            self.emit({"t": "done", "job": jid, "status": "error", "error": msg, "trace": tb[-3000:]})
+
+    def unload_all(self) -> dict:
+        import torch
+
+        if self.rmbg3 is not None:
+            self.rmbg3.unload()
+            self.rmbg3 = None
+        if self.birefnet is not None:
+            self.birefnet.unload()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return {"unloaded": True}
+
+    def run_download(self, job: dict) -> dict:
+        s = AppSettings.from_dict(job.get("settings"))
+        done = []
+        for mid in job.get("models", []):
+            m = catalog.resolve(mid)
+            for prec in job.get("precisions", [self.resolve_precision(s, m)]):
+                self.check_cancel()
+                self.ensure_files(job["id"], m.id, prec, s.rmbg3_te_precision, offline=s.offline_mode)
+                done.append(f"{m.id}:{prec}")
+        return {"downloaded": done}
+
+    def run_images(self, job: dict) -> dict:
+        from ..processing.postprocess import apply_matte_ops, compose, load_image, make_preview, save_outputs
+
+        jid = job["id"]
+        s = AppSettings.from_dict(job.get("settings"))
+        model = catalog.resolve(job.get("model") or s.model)
+        precision = self.resolve_precision(s, model)
+        post = _post_settings(s)
+        # inputs
+        if job["kind"] == "folder":
+            root = Path(job["input_dir"])
+            if not root.is_dir():
+                raise ValueError(f"Input folder not found: {root}")
+            files = image_files(str(root), s.recursive)
+            out_root = Path(job.get("output_dir") or s.batch_output or (str(root) + "_rmbg"))
+        else:
+            root = None
+            files = [Path(p) for p in job["inputs"]]
+            out_root = Path(job.get("output_dir") or s.output_dir)
+        if not files:
+            raise ValueError("No images found to process.")
+        self.ensure_files(jid, model.id, precision, s.rmbg3_te_precision, offline=s.offline_mode)
+        engine, opts = self.get_engine(jid, s, model, precision)
+        res_tag = "auto" if model.family == "rmbg3" else (
+            f"{opts.size[0]}x{opts.size[1]}" if getattr(opts, "size", None) else "original")
+        tag_dir = f"{model.id}-reso_{res_tag}" if s.organize_by_model else ""
+        ext = "jpg" if post.output_format == "jpg" else post.output_format
+
+        def target_dir(p: Path) -> Path:
+            rel = p.parent.relative_to(root) if (root is not None and s.mirror_structure) else Path()
+            return out_root / tag_dir / rel
+
+        todo = []
+        skipped = 0
+        for p in files:
+            if job["kind"] == "folder" and s.skip_existing and not s.overwrite:
+                if (target_dir(p) / f"{p.stem}.{ext}").exists():
+                    skipped += 1
+                    continue
+            todo.append(p)
+        n = len(todo)
+        bs = max(1, int(getattr(opts, "batch_size", 1)))
+        if model.family == "birefnet":
+            chunk = bs
+        else:  # per image when the text encoder stays on the GPU; staged chunks only when it is swapped
+            chunk = 1 if (engine.plan or {}).get("te_on_gpu", True) else max(1, min(int(opts.encode_chunk), n))
+        self.state(jid, "process", f"Processing {n} image(s) with {model.label} ({precision.upper()})"
+                   + (f", skipped {skipped} existing" if skipped else ""), 0.0, total=n)
+        loader = ThreadPoolExecutor(4)
+        saver = ThreadPoolExecutor(3)
+        pending_saves = []
+        outputs: List[dict] = []
+        started = time.time()
+        done_n = 0
+        single = job["kind"] == "images" and n == 1
+        try:
+            futures = [loader.submit(load_image, str(p)) for p in todo[: chunk * 2]]
+            nxt = len(futures)
+            for c0 in range(0, n, chunk):
+                self.check_cancel()
+                batch_paths = todo[c0:c0 + chunk]
+                loaded = []
+                for _ in batch_paths:
+                    loaded.append(futures.pop(0).result())
+                    if nxt < n:
+                        futures.append(loader.submit(load_image, str(todo[nxt])))
+                        nxt += 1
+                pil = [Image.fromarray(rgb) for rgb, _a, _i in loaded]
+                t_inf = time.time()
+
+                def prog(msg, frac, c0=c0):
+                    if model.family == "rmbg3":
+                        g = (c0 + frac * len(batch_paths)) / n
+                        el = time.time() - started
+                        eta = el / max(1e-6, g) * (1 - g) if g > 0.02 else None
+                        self.state(jid, "process", msg, g, eta, total=n, done=done_n)
+
+                mattes = self.predict(engine, opts, pil, progress=prog)
+                inf_s = (time.time() - t_inf) / max(1, len(batch_paths))
+                for p, (rgb, src_alpha, info), matte in zip(batch_paths, loaded, mattes):
+                    self.check_cancel()
+                    alpha = apply_matte_ops(matte, post, device="auto", source_alpha=src_alpha)
+                    out_img = compose(rgb, alpha, post, device="auto")
+                    preview = None
+                    matte_path = None
+                    if single:
+                        tmp = Path(TEMP_DIR) / "session"
+                        tmp.mkdir(parents=True, exist_ok=True)
+                        matte_path = str(tmp / f"{jid}_matte.png")
+                        Image.fromarray((np.clip(matte, 0, 1) * 255 + 0.5).astype(np.uint8)).save(matte_path)
+                    parts = {"cutout": out_img, "alpha": alpha, "rgb": rgb}
+                    if post.save_overlay:
+                        parts["overlay"] = make_preview(rgb, alpha, "overlay", max_side=100000)
+                    d = target_dir(p)
+                    fut = saver.submit(save_outputs, parts, p.name, str(d), post, model.id, res_tag, False,
+                                       s.naming, s.overwrite, info)
+                    pending_saves.append((p, fut, matte_path, inf_s))
+                # flush finished saves
+                still = []
+                for p, fut, mp, sec in pending_saves:
+                    if fut.done():
+                        res = fut.result()
+                        done_n += 1
+                        outputs.append({"input": str(p), **res})
+                        self.emit({"t": "item", "job": jid, "index": done_n, "total": n, "input": str(p),
+                                   "outputs": res, "matte": mp, "seconds": round(sec, 3), "model": model.id})
+                    else:
+                        still.append((p, fut, mp, sec))
+                pending_saves = still
+                g = min(1.0, (c0 + len(batch_paths)) / n)
+                el = time.time() - started
+                self.state(jid, "process", f"{min(n, c0 + len(batch_paths))}/{n} images", g,
+                           el / g * (1 - g) if g > 0 else None, total=n, done=done_n)
+            for p, fut, mp, sec in pending_saves:
+                res = fut.result()
+                done_n += 1
+                outputs.append({"input": str(p), **res})
+                self.emit({"t": "item", "job": jid, "index": done_n, "total": n, "input": str(p), "outputs": res,
+                           "matte": mp, "seconds": round(sec, 3), "model": model.id})
+        finally:
+            loader.shutdown(wait=False, cancel_futures=True)
+            saver.shutdown(wait=True)
+        el = time.time() - started
+        return {"processed": done_n, "skipped": skipped, "output_dir": str(out_root / tag_dir), "model": model.id,
+                "precision": precision, "per_image_s": round(el / max(1, done_n), 3),
+                "timings": getattr(engine, "timings", {})}
+
+    def run_compare(self, job: dict) -> dict:
+        from ..processing.postprocess import PostSettings, apply_matte_ops, compose, load_image
+
+        jid = job["id"]
+        s = AppSettings.from_dict(job.get("settings"))
+        rgb, src_alpha, info = load_image(job["inputs"][0])
+        pil = Image.fromarray(rgb)
+        out_dir = Path(TEMP_DIR) / "compare" / jid
+        out_dir.mkdir(parents=True, exist_ok=True)
+        post = _post_settings(s)
+        results = []
+        models = job.get("models") or [s.model]
+        for k, mid in enumerate(models):
+            self.check_cancel()
+            m = catalog.resolve(mid)
+            prec = self.resolve_precision(s, m)
+            self.ensure_files(jid, m.id, prec, s.rmbg3_te_precision, offline=s.offline_mode)
+            eng, opts = self.get_engine(jid, s, m, prec)
+            self.state(jid, "process", f"{m.label}: running ({k + 1}/{len(models)})", k / len(models))
+            self.predict(eng, opts, [pil])  # warm (first run includes kernel start-up)
+            t0 = time.time()
+            matte = self.predict(eng, opts, [pil])[0]
+            sec = time.time() - t0
+            alpha = apply_matte_ops(matte, post, device="auto", source_alpha=src_alpha)
+            cut = compose(rgb, alpha, PostSettings.from_dict({**post.to_dict(), "background": "transparent"}),
+                          device="auto")
+            cpath = out_dir / f"{k:02d}_{m.id}.png"
+            cut.save(cpath)
+            mpath = out_dir / f"{k:02d}_{m.id}_matte.png"
+            Image.fromarray((np.clip(alpha, 0, 1) * 255 + 0.5).astype(np.uint8)).save(mpath)
+            item = {"model": m.id, "label": m.label, "precision": prec, "seconds": round(sec, 3),
+                    "cutout": str(cpath), "matte": str(mpath)}
+            results.append(item)
+            self.emit({"t": "item", "job": jid, "index": k + 1, "total": len(models), "input": job["inputs"][0],
+                       "outputs": {"cutout": str(cpath), "mask": str(mpath)}, "seconds": round(sec, 3),
+                       "model": m.id, "label": m.label, "precision": prec})
+        return {"results": results, "output_dir": str(out_dir)}
+
+    def run_video(self, job: dict) -> dict:
+        from ..processing.postprocess import apply_matte_ops
+        from ..processing.video import TemporalSmoother, VideoOutputs, iter_frames, probe
+
+        jid = job["id"]
+        s = AppSettings.from_dict(job.get("settings"))
+        model = catalog.resolve(job.get("model") or s.model)
+        precision = self.resolve_precision(s, model)
+        post = _post_settings(s)
+        src = job["inputs"][0]
+        info = probe(src)
+        step = max(1, int(s.video_frame_step))
+        total = max(1, (info["frames"] + step - 1) // step)
+        self.ensure_files(jid, model.id, precision, s.rmbg3_te_precision, offline=s.offline_mode)
+        engine, opts = self.get_engine(jid, s, model, precision)
+        out_dir = Path(job.get("output_dir") or s.output_dir) / "videos"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        from fractions import Fraction
+
+        fps = info.get("fps_rational") or Fraction(info["fps"]).limit_denominator(100000)
+        fps = fps / step
+        outs = VideoOutputs(str(out_dir), Path(src).stem, fps, (info["width"], info["height"]),
+                            list(s.video_outputs or ["webm_alpha"]), bg_color=s.video_bg_color,
+                            audio_from=src if step == 1 else None, bg_image=s.bg_image or None,
+                            refine_foreground=post.refine_foreground, device="auto")
+        smoother = TemporalSmoother(strength=float(s.temporal_smoothing)) if s.temporal_smoothing > 0 else None
+        bs = max(1, int(getattr(opts, "batch_size", 1))) if model.family == "birefnet" else 1
+        started = time.time()
+        done = 0
+        buf = []
+        try:
+            def flush():
+                nonlocal done
+                mattes = self.predict(engine, opts, [Image.fromarray(f) for f in buf])
+                for frame, matte in zip(buf, mattes):
+                    a = apply_matte_ops(matte, post, device="auto")
+                    if smoother is not None:
+                        a = smoother(a, frame)
+                    outs.write(frame, a)
+                    done += 1
+                buf.clear()
+                g = done / total
+                el = time.time() - started
+                self.state(jid, "process", f"Frame {done}/{total}", g, el / g * (1 - g) if g > 0 else None,
+                           total=total, done=done)
+
+            for frame in iter_frames(src, step=step):
+                self.check_cancel()
+                buf.append(frame)
+                if len(buf) >= bs:
+                    flush()
+            if buf:
+                flush()
+            paths = outs.close()
+        except BaseException:
+            outs.abort()
+            raise
+        for kind, pth in paths.items():
+            self.emit({"t": "item", "job": jid, "index": 1, "total": 1, "input": src, "outputs": {kind: pth},
+                       "seconds": 0, "model": model.id})
+        return {"frames": done, "outputs": paths, "fps_processing": round(done / max(1e-6, time.time() - started), 2),
+                "output_dir": str(out_dir)}
+
+
+def _friendly_error(exc: Exception) -> str:
+    name = type(exc).__name__
+    text = str(exc)
+    if "out of memory" in text.lower() or name == "OutOfMemoryError":
+        return ("The GPU ran out of memory. Pick a lower VRAM preset in Settings (it streams model blocks), "
+                "a smaller batch size or resolution, or close other GPU apps, then try again.")
+    if name == "DownloadError":
+        return text
+    return f"{name}: {text}"

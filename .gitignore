@@ -14,7 +14,8 @@ evaluation/eval-*
 nohup.*
 tmp*
 *.pth
-presets
+presets/*
+!presets/builtin/
 core-*-python-*
 .DS_Store
 __MACOSX/
@@ -149,3 +150,14 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# SECourses RMBG Pro runtime data
+pretrained_models/
+outputs/
+temp/
+app_state/
+.uv_python/
+venv/
+presets/deleted/
+presets/last_used.json
+presets/last_selected_preset.txt

@@ -1,0 +1,65 @@
+"""Settings migration (V10 presets), catalog/manifest consistency and preset round trips."""
+import json
+
+import pytest
+
+from rmbg_app import catalog, presets
+from rmbg_app.settings import AppSettings
+
+
+def test_v10_preset_migrates():
+    old = {"resolution_preset": "Custom", "resolution_custom": "3072x2048",
+           "weights_file": "BiRefNet_HR (High Resolution 2048x2048)", "precision_mode": "BFloat16 (BF16 - Recommended)",
+           "background_color": "White Background", "add_metadata": False, "batch_folder": "D:/in",
+           "output_folder": "D:/out", "display_images": True}
+    s = AppSettings.from_dict(old)
+    assert s.model == "birefnet_hr" and s.precision == "bf16"
+    assert (s.resolution_mode, s.custom_width, s.custom_height) == ("Custom", 3072, 2048)
+    assert s.background == "color" and s.bg_color == "#FFFFFF"
+    assert s.organize_by_model is False and s.batch_input == "D:/in" and s.batch_output == "D:/out"
+
+
+def test_v10_original_and_lite_label():
+    s = AppSettings.from_dict({"resolution_preset": "Original (No Resize)", "weights_file": "General-Lite (BiRefNet_T)"})
+    assert s.resolution_mode == "Original size" and s.model == "birefnet_lite"
+
+
+def test_every_model_has_hashed_files():
+    for m in catalog.ALL_MODELS:
+        precs = ["int8"] + (["bf16"] if m.family == "rmbg3" else ["fp16"])
+        for p in precs:
+            for spec in catalog.files_for(m.id, p, "bf16" if p == "bf16" else "int8"):
+                assert spec.size > 0 and len(spec.sha256) == 64, (m.id, p, spec.path)
+                assert spec.path.startswith("RMBG_BiRefNet/")
+
+
+def test_resolve_aliases():
+    assert catalog.resolve("RMBG-3.0 (Bria, 8B)").id == "rmbg_3_0"
+    assert catalog.resolve("COD (BiRefNet-COD)").id == "birefnet_cod"
+    with pytest.raises(KeyError):
+        catalog.resolve("nope")
+
+
+def test_preset_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setattr(presets, "USER_DIR", tmp_path)
+    monkeypatch.setattr(presets, "BUILTIN_DIR", tmp_path / "builtin")
+    monkeypatch.setattr(presets, "LAST_USED", tmp_path / "last_used.json")
+    monkeypatch.setattr(presets, "LAST_SELECTED", tmp_path / "last_selected_preset.txt")
+    s = AppSettings(model="toonout", bg_color="#123456", offset_px=-3, video_outputs=["mask_mp4"])
+    name = presets.save_preset("My Anime/Set!", s)
+    assert name == "My AnimeSet"
+    back = presets.load_preset(name)
+    assert back.model == "toonout" and back.bg_color == "#123456" and back.offset_px == -3
+    assert back.video_outputs == ["mask_mp4"]
+    presets.save_last_selected(name)
+    assert presets.initial_settings().model == "toonout"
+    assert presets.delete_preset(name) and name not in presets.list_presets()
+    assert (tmp_path / "deleted" / f"{name}.json").exists()
+
+
+def test_builtin_presets_load():
+    names = [n for n in presets.list_presets() if n.startswith(presets.BUILTIN_PREFIX)]
+    assert len(names) >= 8
+    for n in names:
+        s = presets.load_preset(n)
+        assert s is not None and catalog.resolve(s.model)

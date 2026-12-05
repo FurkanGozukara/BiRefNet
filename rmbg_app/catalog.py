@@ -1,0 +1,194 @@
+"""Model catalog: what the app offers, where each file comes from, and sensible defaults.
+
+File hashes and sizes live in model_manifest.json (generated from the hosted files), so this module stays data
+about models. Every download comes from the SECourses Hugging Face repo (folder RMBG_BiRefNet/).
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from .config import HF_REPO, HF_SUBFOLDER, MODELS_DIR
+from .downloader import FileSpec
+
+_MANIFEST_PATH = Path(__file__).with_name("model_manifest.json")
+
+
+def _manifest() -> Dict[str, dict]:
+    try:
+        return json.loads(_MANIFEST_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+@dataclass(frozen=True)
+class ModelInfo:
+    id: str
+    label: str
+    family: str                              # "rmbg3" | "birefnet"
+    group: str
+    blurb: str                               # one line for the model card
+    default_size: Optional[Tuple[int, int]]  # (W, H); None = each image's own size (dynamic models)
+    backbone: str = "swin_v1_l"
+    precisions: Tuple[str, ...] = ("int8", "fp16", "bf16", "fp32")
+    default_precision: str = "int8"
+    badges: Tuple[str, ...] = ()
+    best_for: str = ""
+    matting: bool = False                    # predicts soft alpha (hair, glass) rather than a hard mask
+    min_vram_gb: float = 2.0
+
+
+RMBG3 = ModelInfo(
+    id="rmbg_3_0", label="RMBG-3.0 (Bria, 8B)", family="rmbg3", group="RMBG",
+    blurb="Bria's newest background remover: an 8B image-editing model that renders a soft alpha matte in 4 steps.",
+    default_size=None, backbone="fibo2", precisions=("int8", "bf16"), default_precision="int8",
+    badges=("Best quality", "Hair and fur", "Products and text"),
+    best_for="Hard images: hair and fur, motion blur, groups, holes and mesh, shadows, glass, product text and logos.",
+    matting=True, min_vram_gb=8.0,
+)
+
+BIREFNET_MODELS: List[ModelInfo] = [
+    ModelInfo("rmbg_2_0", "RMBG-2.0 (Bria)", "birefnet", "RMBG",
+              "Bria's BiRefNet-based remover trained on curated data; fast and reliable at 1024.",
+              (1024, 1024), badges=("Fast", "Reliable"), best_for="Everyday photos, products, people."),
+    ModelInfo("birefnet_hr_matting", "BiRefNet HR Matting (2048)", "birefnet", "BiRefNet Matting",
+              "High-resolution matting with soft transparent edges, trained at 2048x2048.",
+              (2048, 2048), badges=("Soft edges", "High-res"), best_for="Hair, fur, veils and glass at high resolution.",
+              matting=True, min_vram_gb=6.0),
+    ModelInfo("birefnet_hr", "BiRefNet HR (2048)", "birefnet", "BiRefNet General",
+              "General background removal trained at 2048x2048 for large photos.",
+              (2048, 2048), badges=("High-res",), best_for="Large photos with fine detail.", min_vram_gb=6.0),
+    ModelInfo("birefnet_dynamic", "BiRefNet Dynamic (any size)", "birefnet", "BiRefNet General",
+              "Trained on 256 to 2304 px images of any shape: runs at each image's own resolution.",
+              None, badges=("Any aspect ratio",), best_for="Wide or tall images, original-size masks."),
+    ModelInfo("birefnet_general", "BiRefNet General (1024)", "birefnet", "BiRefNet General",
+              "The standard general-use BiRefNet at 1024x1024.", (1024, 1024), badges=("Balanced",),
+              best_for="Everyday photos."),
+    ModelInfo("birefnet_matting", "BiRefNet Matting (1024)", "birefnet", "BiRefNet Matting",
+              "Trimap-free matting: soft alpha for hair and semi-transparent edges.", (1024, 1024),
+              badges=("Soft edges",), best_for="Portraits with hair, pets, semi-transparent objects.", matting=True),
+    ModelInfo("birefnet_dynamic_matting", "BiRefNet Dynamic Matting (any size)", "birefnet", "BiRefNet Matting",
+              "Matting at each image's own resolution and aspect ratio.", None, badges=("Soft edges", "Any aspect ratio"),
+              best_for="Soft edges on wide or tall images.", matting=True),
+    ModelInfo("birefnet_portrait", "BiRefNet Portrait", "birefnet", "Portrait",
+              "Portrait matting trained on human photos.", (1024, 1024), badges=("People",),
+              best_for="Headshots and people.", matting=True),
+    ModelInfo("birefnet_lite", "BiRefNet Lite (fastest)", "birefnet", "BiRefNet Lite",
+              "Swin-Tiny backbone: about 3x faster with slightly less detail.", (1024, 1024), backbone="swin_v1_t",
+              badges=("Fastest", "Low VRAM"), best_for="Huge batches and low-VRAM GPUs.", min_vram_gb=1.5),
+    ModelInfo("birefnet_lite_2k", "BiRefNet Lite 2K (2560x1440)", "birefnet", "BiRefNet Lite",
+              "Lite model trained for 2K landscape images.", (2560, 1440), backbone="swin_v1_t",
+              badges=("Fast", "16:9"), best_for="Landscape photos and video frames."),
+    ModelInfo("birefnet_lite_matting", "BiRefNet Lite Matting", "birefnet", "BiRefNet Lite",
+              "Lite matting model with soft edges.", (1024, 1024), backbone="swin_v1_t",
+              badges=("Fast", "Soft edges"), best_for="Fast soft-edge cutouts.", matting=True, min_vram_gb=1.5),
+    ModelInfo("birefnet_512", "BiRefNet 512", "birefnet", "BiRefNet General",
+              "Trained at 512x512: best choice for small images and thumbnails.", (512, 512),
+              badges=("Small images",), best_for="Thumbnails, icons, small product shots.", min_vram_gb=1.5),
+    ModelInfo("lucida", "Lucida (camouflage, glass, text)", "birefnet", "Community",
+              "BiRefNet HR fine-tune for camouflage, glass, text, logos and illustrations.", (1024, 1024),
+              badges=("Glass", "Text and logos"), best_for="Camouflaged subjects, glassware, illustrations."),
+    ModelInfo("toonout", "ToonOut (anime)", "birefnet", "Community",
+              "BiRefNet fine-tuned for anime and cartoon characters.", (1024, 1024), badges=("Anime",),
+              best_for="Anime, cartoons, illustrations."),
+    ModelInfo("birefnet_dis5k_massive", "BiRefNet DIS Massive", "birefnet", "Specialized",
+              "DIS model trained on the full DIS5K set: very fine structures.", (1024, 1024),
+              best_for="Thin structures, lattices, bikes, plants."),
+    ModelInfo("birefnet_dis5k", "BiRefNet DIS5K", "birefnet", "Specialized",
+              "Paper checkpoint for dichotomous image segmentation.", (1024, 1024), best_for="Fine structures."),
+    ModelInfo("birefnet_hrsod", "BiRefNet HRSOD", "birefnet", "Specialized",
+              "Salient object detection checkpoint.", (1024, 1024), best_for="The single most salient object."),
+    ModelInfo("birefnet_cod", "BiRefNet COD", "birefnet", "Specialized",
+              "Camouflaged object detection checkpoint.", (1024, 1024), best_for="Animals hidden in their surroundings."),
+    ModelInfo("birefnet_legacy", "BiRefNet Legacy", "birefnet", "Specialized",
+              "The older general model (no portrait data); kept for reproducing old results.", (1024, 1024),
+              default_precision="fp32", best_for="Matching results of older versions."),
+]
+
+ALL_MODELS: List[ModelInfo] = [RMBG3] + BIREFNET_MODELS
+BY_ID: Dict[str, ModelInfo] = {m.id: m for m in ALL_MODELS}
+# Names used by the previous app version (presets saved with it keep working)
+LEGACY_LABELS = {
+    "General (BiRefNet)": "birefnet_general",
+    "General-Lite (BiRefNet_T)": "birefnet_lite",
+    "Portrait (BiRefNet-portrait)": "birefnet_portrait",
+    "DIS (BiRefNet-DIS5K)": "birefnet_dis5k",
+    "HRSOD (BiRefNet-HRSOD)": "birefnet_hrsod",
+    "COD (BiRefNet-COD)": "birefnet_cod",
+    "DIS-TR_TEs (BiRefNet-DIS5K-TR_TEs)": "birefnet_dis5k_massive",
+    "BiRefNet_HR (High Resolution 2048x2048)": "birefnet_hr",
+}
+
+RMBG3_CONFIG_FILES = [
+    "rmbg3/config/transformer/config.json",
+    "rmbg3/config/text_encoder/config.json",
+    "rmbg3/config/text_encoder/generation_config.json",
+    "rmbg3/config/vae/config.json",
+    "rmbg3/config/scheduler/scheduler_config.json",
+    "rmbg3/config/processor/processor_config.json",
+    "rmbg3/config/processor/tokenizer_config.json",
+    "rmbg3/config/processor/tokenizer.json",
+    "rmbg3/config/processor/chat_template.jinja",
+]
+RMBG3_WEIGHTS = {
+    "dit_int8": "rmbg3/rmbg3_dit_int8_convrot.safetensors",
+    "dit_bf16": "rmbg3/rmbg3_dit_bf16.safetensors",
+    "te_int8": "rmbg3/qwen3vl4b_te_int8_convrot.safetensors",
+    "te_bf16": "rmbg3/qwen3vl4b_te_bf16.safetensors",
+    "vae": "rmbg3/flux2_vae.safetensors",
+}
+
+
+def resolve(model_id: str) -> ModelInfo:
+    if model_id in BY_ID:
+        return BY_ID[model_id]
+    if model_id in LEGACY_LABELS:
+        return BY_ID[LEGACY_LABELS[model_id]]
+    for m in ALL_MODELS:
+        if m.label == model_id:
+            return m
+    raise KeyError(f"unknown model: {model_id}")
+
+
+def _spec(rel: str) -> FileSpec:
+    info = _manifest().get(rel, {})
+    return FileSpec(repo=HF_REPO, path=f"{HF_SUBFOLDER}/{rel}", dest=os.path.join(MODELS_DIR, *rel.split("/")),
+                    sha256=info.get("sha256", ""), size=int(info.get("size", 0)))
+
+
+def birefnet_file(model_id: str, precision: str) -> FileSpec:
+    kind = "int8_convrot" if precision == "int8" else "fp16"
+    return _spec(f"birefnet/{model_id}_{kind}.safetensors")
+
+
+def files_for(model_id: str, precision: str, te_precision: str = "int8") -> List[FileSpec]:
+    """Every file one model needs at the given precision."""
+    m = resolve(model_id)
+    if m.family == "birefnet":
+        return [birefnet_file(m.id, precision)]
+    specs = [_spec(r) for r in RMBG3_CONFIG_FILES]
+    specs.append(_spec(RMBG3_WEIGHTS["vae"]))
+    specs.append(_spec(RMBG3_WEIGHTS["dit_int8" if precision == "int8" else "dit_bf16"]))
+    specs.append(_spec(RMBG3_WEIGHTS["te_int8" if te_precision == "int8" else "te_bf16"]))
+    return specs
+
+
+def local_path(rel: str) -> str:
+    return os.path.join(MODELS_DIR, *rel.split("/"))
+
+
+def download_groups() -> Dict[str, List[FileSpec]]:
+    """Groups for the standalone downloader menu."""
+    groups: Dict[str, List[FileSpec]] = {
+        "RMBG-3.0 INT8 (recommended, ~13.6 GB)": files_for("rmbg_3_0", "int8", "int8"),
+        "RMBG-3.0 BF16 transformer + text encoder (max precision, ~25 GB extra)": [
+            _spec(RMBG3_WEIGHTS["dit_bf16"]), _spec(RMBG3_WEIGHTS["te_bf16"])],
+    }
+    for prec in ("int8", "fp16"):
+        groups[f"All BiRefNet-family models ({prec.upper()})"] = [birefnet_file(m.id, prec) for m in BIREFNET_MODELS]
+    for m in BIREFNET_MODELS:
+        groups[f"{m.label} (INT8 + FP16)"] = [birefnet_file(m.id, "int8"), birefnet_file(m.id, "fp16")]
+    return groups
