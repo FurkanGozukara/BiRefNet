@@ -346,6 +346,8 @@ def build_ui(qm) -> gr.Blocks:
                             step("1", "Images", "upload many files, or point at a folder")
                             batch_files = gr.File(file_count="multiple", file_types=["image"], label="Upload images",
                                                   height=150)
+                            batch_count = gr.HTML('<div class="rm-info">Drop images here: each upload adds to the list; '
+                                                  '✕ clears it.</div>', padding=False)
                             S["batch_input"] = folder_field("…or input folder", s0.batch_input,
                                                             placeholder=r"D:\photos\products")
                             with gr.Row():
@@ -412,8 +414,8 @@ def build_ui(qm) -> gr.Blocks:
                     with gr.Column(scale=7, min_width=420):
                         with gr.Group(elem_classes="rm-card"):
                             step("3", "Side by side", "click a result to enlarge")
-                            cmp_gallery = gr.Gallery(label="Comparison", columns=2, height=680, show_label=False, object_fit="contain",
-                                                     elem_classes="rm-gallery-checker")
+                            cmp_gallery = gr.Gallery(label="Comparison", columns=2, height="auto", show_label=False,
+                                                     object_fit="contain", elem_classes="rm-gallery-checker")
                             cmp_info = gr.HTML(padding=False)
 
             # ======================================================== queue
@@ -736,10 +738,23 @@ def build_ui(qm) -> gr.Blocks:
             s = collect(vals, quick)
             jid = qm.add("compare", s.to_dict(), title=f"Compare {len(models_sel)} models: {Path(img).name}",
                          inputs=[img], models=list(models_sel), front=True)
-            return jid, '<div class="rm-result-meta"><b>⏳ Comparing…</b> results appear one by one.</div>'
+            n = len(models_sel)
+            cols = 1 if n == 1 else 2 if n in (2, 4) else 3  # every result visible at once, no inner scrolling
+            return (jid, '<div class="rm-result-meta"><b>⏳ Comparing…</b> results appear one by one.</div>',
+                    gr.update(value=[], columns=cols))
 
-        cmp_run.click(submit_compare, inputs=[cmp_in, cmp_models, bg_quick, *COMP], outputs=[st_compare_job, cmp_info],
-                      show_progress="hidden")
+        cmp_run.click(submit_compare, inputs=[cmp_in, cmp_models, bg_quick, *COMP],
+                      outputs=[st_compare_job, cmp_info, cmp_gallery], show_progress="hidden")
+
+        def batch_count_html(files):
+            n = len(files or [])
+            if not n:
+                return '<div class="rm-info">Drop images here: each upload adds to the list; ✕ clears it.</div>'
+            return (f'<div class="rm-info"><b>{n}</b> image{"s" if n != 1 else ""} in the list · a new upload adds to '
+                    'it · ✕ clears it · the list stays after a run, so you can rerun it with other settings.</div>')
+
+        batch_files.change(batch_count_html, inputs=[batch_files], outputs=[batch_count], show_progress="hidden",
+                           queue=False)
 
         # ---------------------------------------------------------------- results refresh (fired by the poller)
         def refresh(single_jid, batch_jid, video_jid, cmp_jid, seen, display_images, current_model):
