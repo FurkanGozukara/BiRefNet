@@ -545,6 +545,8 @@ def build_ui(qm) -> gr.Blocks:
             if not img:
                 raise gr.Error("Add an image first: drop a file, paste with Ctrl+V or load a URL.")
             s = collect(vals, quick)
+            if s.background == "image" and not s.bg_image:
+                raise gr.Error("Pick a background image below first, or choose another background.")
             presets.save_last_used(s)
             m = catalog.resolve(s.model)
             jid = qm.add("images", s.to_dict(), title=f"{m.label}: {Path(img).name}", inputs=[img], front=front,
@@ -600,6 +602,8 @@ def build_ui(qm) -> gr.Blocks:
                 return gr.skip(), gr.skip()
             d = dict(zip(PREVIEW_FIELDS, vals))
             bgk, color = background_from_quick(quick, d.get("bg_color") or "#FFFFFF")
+            if bgk == "image" and not d.get("bg_image"):
+                bgk = "transparent"  # "Image" chosen, picture not picked yet: keep the cutout until one is
             if quick == "Custom colour":
                 color = d.get("bg_color") or "#FFFFFF"
             src = single["input"]
