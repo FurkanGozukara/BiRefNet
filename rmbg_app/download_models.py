@@ -15,23 +15,33 @@ def main(argv=None) -> int:
     ap.add_argument("--connections", type=int, default=8)
     a = ap.parse_args(argv)
     from . import catalog
-    from .downloader import ensure_files, menu
+    from .downloader import ConsoleProgress, DownloadCancelled, DownloadError, ensure_files, menu
 
     groups = catalog.download_groups()
-    if a.all:
-        seen, specs = set(), []
-        for g in groups.values():
-            for s in g:
-                if s.dest not in seen:
-                    seen.add(s.dest)
-                    specs.append(s)
-        ensure_files(specs, connections=a.connections, offline=a.offline,
-                     progress=lambda d: print(f"\r{d.get('phase', '')} {d.get('file', '')} "
-                                              f"{(d.get('done_bytes') or 0) / 1e9:.2f}/{(d.get('total_bytes') or 0) / 1e9:.2f} GB "
-                                              f"{(d.get('speed_bps') or 0) / 1e6:.0f} MB/s   ", end="", flush=True))
-        print("\nAll files ready.")
-        return 0
-    return menu(groups, connections=a.connections, offline=a.offline) or 0
+    try:
+        if a.all:
+            seen, specs = set(), []
+            for g in groups.values():
+                for s in g:
+                    if s.dest not in seen:
+                        seen.add(s.dest)
+                        specs.append(s)
+            ensure_files(specs, connections=a.connections, offline=a.offline, progress=ConsoleProgress(),
+                         keep_going=True)
+        else:
+            if not menu(groups, connections=a.connections, offline=a.offline):
+                return 0
+    except DownloadCancelled:
+        print("\nCancelled. Run again to resume: finished parts are kept.")
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped. Run again to resume: finished parts are kept.")
+        return 1
+    except DownloadError as exc:
+        print(f"\nERROR: {exc}")
+        return 1
+    print("\nAll selected models are ready (SHA-256 verified).")
+    return 0
 
 
 if __name__ == "__main__":

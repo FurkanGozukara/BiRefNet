@@ -366,7 +366,7 @@ class Runner:
                 t_inf = time.time()
 
                 def prog(msg, frac, c0=c0):
-                    if model.family == "rmbg3":
+                    if model.family == "rmbg3" or msg.startswith("Preparing"):
                         g = (c0 + frac * len(batch_paths)) / n
                         el = time.time() - started
                         eta = el / max(1e-6, g) * (1 - g) if g > 0.02 else None

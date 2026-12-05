@@ -228,6 +228,8 @@ class BiRefNetEngine:
                 if use_graph:
                     if x.shape[0] < bs and len(idxs) > bs:  # pad a short last batch to reuse the graph
                         x = torch.cat([x, x[-1:].expand(bs - x.shape[0], -1, -1, -1)], 0)
+                    if progress and tuple(x.shape) not in self._graphs:
+                        progress(f"Preparing GPU kernels for {w}x{h} (first run at this size only)", done / len(images))
                     try:
                         pred = self._graph_run(x).float().sigmoid()
                     except Exception as exc:  # pragma: no cover - driver specific

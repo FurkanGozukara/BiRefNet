@@ -158,11 +158,12 @@ class _HTTPStatus(Exception):
 
 # --------------------------------------------------------------------------- small helpers
 def _fmt_bytes(value: float) -> str:
+    """Decimal units (1 GB = 10^9 bytes), the same as Hugging Face and the app's Models tab."""
     value = float(value)
     for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(value) < 1024 or unit == "TB":
+        if abs(value) < 1000 or unit == "TB":
             return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
-        value /= 1024
+        value /= 1000
     return f"{value:.1f} TB"
 
 
@@ -1489,7 +1490,7 @@ class _Downloader:
 # --------------------------------------------------------------------------- public entry point
 def ensure_files(specs: List[FileSpec], progress: Optional[Progress] = None,
                  cancel: Optional[threading.Event] = None, token: Optional[str] = None,
-                 offline: bool = False, connections: int = 8) -> List[str]:
+                 offline: bool = False, connections: int = 8, keep_going: bool = False) -> List[str]:
     """Make every file present and verified; returns the local paths in order.
 
     Progress dicts carry ``file, done_bytes, total_bytes, speed_bps, eta_s,
@@ -1532,6 +1533,7 @@ def ensure_files(specs: List[FileSpec], progress: Optional[Progress] = None,
                 if needed and free < needed + SPACE_MARGIN:
                     raise DownloadError(f"Not enough disk space: the models need {_fmt_bytes(needed)}, "
                                         f"only {_fmt_bytes(free)} free on {anchor}.")
+        failures: List[str] = []
         for index, spec in enumerate(specs):
             if downloader.cancel.is_set():
                 raise DownloadCancelled("Cancelled.")
@@ -1543,10 +1545,17 @@ def ensure_files(specs: List[FileSpec], progress: Optional[Progress] = None,
                 raise
             except DownloadError as exc:
                 reporter.emit("error", 0, spec.size, message=str(exc), force=True)
-                raise
+                if not keep_going:
+                    raise
+                failures.append(str(exc))
             except Exception as exc:  # unexpected: still a clear message
                 reporter.emit("error", 0, spec.size, message=_friendly(exc), force=True)
-                raise DownloadError(f"{os.path.basename(spec.dest)}: {_friendly(exc)}") from exc
+                if not keep_going:
+                    raise DownloadError(f"{os.path.basename(spec.dest)}: {_friendly(exc)}") from exc
+                failures.append(f"{os.path.basename(spec.dest)}: {_friendly(exc)}")
+        if failures:
+            raise DownloadError(f"{len(failures)} of {len(specs)} file(s) failed (the others are ready; run again "
+                                "to retry, finished parts resume):\n  " + "\n  ".join(failures))
         return paths
     finally:
         downloader.close()
@@ -1702,7 +1711,7 @@ def menu(specs_by_group: Dict[str, List[FileSpec]], *, connections: int = 8, off
     if not download:
         return [s.dest for s in specs]
     return ensure_files(specs, progress=ConsoleProgress(out), token=token, offline=offline,
-                        connections=connections)
+                        connections=connections, keep_going=True)
 
 
 def load_manifest(path: str, root: Optional[str] = None):
