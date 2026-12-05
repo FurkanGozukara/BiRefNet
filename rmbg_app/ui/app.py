@@ -28,7 +28,12 @@ PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
 QUICK_BG = ["Transparent", "White", "Black", "Green screen", "Custom colour", "Image", "Blur"]
 VIEW_MODES = ["Cutout", "Mask", "Overlay", "Side by side"]
 COMPARE_DEFAULT = ["rmbg_3_0", "birefnet_hr_matting", "rmbg_2_0", "birefnet_dynamic"]
-MODEL_CHOICES = [(f"{m.label}", m.id) for m in catalog.ALL_MODELS]
+MODEL_CHOICES = [(f"{m.label}", m.id) for m in catalog.all_models()]
+
+
+def model_choices():
+    """Built-in models plus the custom checkpoints in pretrained_models/custom (rescanned)."""
+    return [(f"{m.label}", m.id) for m in catalog.all_models()]
 PREC_CHOICES = list(PRECISIONS.items())
 RES_CHOICES = list(RMBG3_RESIDENCY.items())
 VID_CHOICES = list(VIDEO_OUTPUTS.items())
@@ -192,8 +197,10 @@ def build_ui(qm) -> gr.Blocks:
         from ..downloader import is_file_ready
 
         rows = []
+        last = presets.load_last_used()
+        te_auto = vram.rmbg3_text_encoder(last.rmbg3_te_precision, last.vram_preset)
         for m in catalog.ALL_MODELS:
-            def stat(prec, te="int8"):
+            def stat(prec, te=te_auto):
                 fs = catalog.files_for(m.id, prec, te)
                 return {"ready": all(is_file_ready(f) for f in fs), "size": sum(f.size for f in fs)}
 
@@ -201,14 +208,20 @@ def build_ui(qm) -> gr.Blocks:
             rows.append({"id": m.id, "label": m.label, "group": m.group, "best_for": m.best_for,
                          "int8": stat("int8"), "full": stat(full_key, "bf16" if m.family == "rmbg3" else "int8"),
                          "full_key": full_key})
+        for m in catalog.custom_models():
+            p = catalog.custom_path(m.id)
+            rows.append({"id": m.id, "label": m.label, "group": m.group, "custom": True, "path": p,
+                         "size": os.path.getsize(p) if os.path.isfile(p) else 0})
+        rows.append({"custom_dir": catalog.custom_dir()})
         return rows
 
     def rm_model_download(arg):
         mid, prec = (arg or {}).get("id"), (arg or {}).get("precision", "int8")
         m = catalog.resolve(mid)
         st = presets.load_last_used().to_dict()
-        if m.family == "rmbg3" and prec == "bf16":
-            st["rmbg3_te_precision"] = "bf16"
+        if m.family == "rmbg3":  # the files the app will use with the current VRAM preset (BF16 = max precision)
+            st["rmbg3_te_precision"] = "bf16" if prec == "bf16" else vram.rmbg3_text_encoder(
+                st.get("rmbg3_te_precision", "auto"), st.get("vram_preset", "Auto"))
         qm.add("download", st, title=f"Download {m.label} ({prec.upper()})", models=[m.id], precisions=[prec], model=m.id)
         return {"ok": True}
 
@@ -422,6 +435,7 @@ def build_ui(qm) -> gr.Blocks:
                     with gr.Row():
                         dl_rmbg3 = gr.Button("⬇ RMBG-3.0 INT8 (recommended)", variant="primary", elem_classes="rm-small")
                         dl_birefnet = gr.Button("⬇ All BiRefNet-family models (INT8)", elem_classes="rm-small")
+                        rescan_custom = gr.Button("🧩 Rescan custom models", elem_classes="rm-small")
                     live.models_table(rm_models, rm_model_download)
 
             # ======================================================== settings
@@ -513,7 +527,12 @@ def build_ui(qm) -> gr.Blocks:
             for f in FIELDS:
                 v = getattr(s, f)
                 if f == "model":
-                    v = catalog.resolve(v).id
+                    m = catalog.resolve(v)
+                    if catalog.is_custom(m.id) and not os.path.isfile(catalog.custom_path(m.id)):
+                        gr.Warning(f"{m.label} is no longer in {catalog.custom_dir()}; using RMBG-3.0")
+                        m = catalog.RMBG3
+                    out.append(gr.update(value=m.id, choices=model_choices()))
+                    continue
                 elif f == "bg_image" and (not v or not os.path.isfile(str(v))):
                     v = None  # an empty path would make Gradio open the app folder as an image
                 out.append(gr.update(value=v))
@@ -848,9 +867,27 @@ def build_ui(qm) -> gr.Blocks:
 
         dl_rmbg3.click(lambda: dl_group("rmbg3"), outputs=None, queue=False)
         dl_birefnet.click(lambda: dl_group("birefnet"), outputs=None, queue=False)
+
+        def rescan_custom_models(current_model, current_cmp):
+            choices = model_choices()
+            ids = {c[1] for c in choices}
+            n = len(catalog.custom_models())
+            gr.Info(f"{n} custom model(s) in {catalog.custom_dir()}" if n else
+                    f"No custom models yet: put .safetensors or .pth files in {catalog.custom_dir()}")
+            return (gr.update(choices=choices, value=current_model if current_model in ids else choices[0][1]),
+                    gr.update(choices=choices, value=[c for c in (current_cmp or []) if c in ids]))
+
+        rescan_custom.click(rescan_custom_models, inputs=[S["model"], cmp_models], outputs=[S["model"], cmp_models],
+                            queue=False, show_progress="hidden")
         restart_btn.click(lambda: (qm.force_stop(), gr.Info("GPU worker stopped; it restarts with the next job"))[1],
                           outputs=None, queue=False)
-        S["vram_preset"].change(lambda p: f'<div class="rm-info">{vram.describe(p)}</div>', inputs=[S["vram_preset"]],
+        def vram_changed(p):
+            last = presets.load_last_used()  # remembered at once: model sizes and downloads follow the card
+            last.vram_preset = p
+            presets.save_last_used(last)
+            return f'<div class="rm-info">{vram.describe(p)}</div>'
+
+        S["vram_preset"].change(vram_changed, inputs=[S["vram_preset"]],
                                 outputs=[vram_desc], show_progress="hidden", queue=False)
 
         def do_load_preset(name):
@@ -925,4 +962,8 @@ GUIDE_MD = """
 ## Batch and video
 - Batch processes uploaded files or a whole folder tree (mirrored output folders, skip already processed).
 - Video writes transparent WebM, ProRes 4444 (alpha), green-screen MP4, mask MP4, cutout on an image, or PNG frames, with the original audio.
+
+## Your own models
+- Put your own BiRefNet checkpoints (`.safetensors`, `.pth`, `.pt`, `.bin`, for example a fine-tune) in `pretrained_models/custom`, then click **Models → Rescan custom models**.
+- They appear in every model list as *Custom: name*. The backbone (Swin-L or Swin-T) is read from the weights; *Auto* precision runs them in FP16, and INT8 ConvRot is made on load.
 """

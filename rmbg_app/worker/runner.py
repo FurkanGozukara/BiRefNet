@@ -98,10 +98,7 @@ class Runner:
     def te_precision(s: AppSettings) -> str:
         """Qwen3-VL text encoder precision: BF16 on 24 GB+ (fits beside the INT8 DiT, a little closer to BF16
         results), INT8 below."""
-        te = s.rmbg3_te_precision
-        if te not in ("int8", "bf16"):
-            te = "bf16" if vram.effective_tier(s.vram_preset) >= 24 else "int8"
-        return te
+        return vram.rmbg3_text_encoder(s.rmbg3_te_precision, s.vram_preset)
 
     def ensure_files(self, job: str, model_id: str, precision: str, te_precision: str = "int8", offline=False):
         from ..downloader import DownloadCancelled, ensure_files, is_file_ready
@@ -159,8 +156,14 @@ class Runner:
 
             if self.birefnet is None:
                 self.birefnet = BiRefNetEngine(self.device, log=lambda m: self.log(m, job))
-            spec = catalog.birefnet_file(model.id, precision)
-            self.birefnet.load(spec.dest, precision, "sdpa" if s.attention != "manual" else "manual", model.backbone)
+            if catalog.is_custom(model.id):
+                weights = catalog.custom_path(model.id)
+                if not os.path.isfile(weights):
+                    raise RuntimeError(f"Custom model file not found: {weights}")
+            else:
+                weights = catalog.birefnet_file(model.id, precision).dest
+            self.birefnet.load(weights, precision, "sdpa" if s.attention != "manual" else "manual",
+                               model.backbone or None)
             if s.resolution_mode == "Custom":
                 size = (max(32, s.custom_width // 32 * 32), max(32, s.custom_height // 32 * 32))
             elif s.resolution_mode == "Original size":

@@ -161,14 +161,22 @@ const load = async () => {
   if (element.offsetParent === null) return;
   lastLoad = Date.now();
   let d; try { d = await server.rm_models(0); } catch (e) { return; }
+  const meta = d.length && d[d.length - 1].custom_dir !== undefined ? d.pop() : null;
+  if (meta) d.custom_dir = meta.custom_dir;
   let h = '<table class="rm-table"><thead><tr><th>Model</th><th>Group</th><th>INT8 ConvRot</th><th>FP16 / BF16</th><th></th></tr></thead><tbody>';
   d.forEach((m) => {
+    if (m.custom) {
+      h += `<tr><td><b>${esc(m.label)}</b><div class="rm-info">${esc(m.path)}</div></td><td class="rm-info">${esc(m.group)}</td>
+        <td colspan="2"><span class="rm-pill done">✔ ${gb(m.size)}</span> <span class="rm-info">your file · INT8 made on load</span></td><td><span class="rm-info">Ready</span></td></tr>`;
+      return;
+    }
     const cell = (v) => v.ready ? `<span class="rm-pill done">✔ ${gb(v.size)}</span>` : `<span class="rm-pill queued">${gb(v.size)}</span>`;
     const need = !m.int8.ready || (m.full && !m.full.ready);
     h += `<tr><td><b>${esc(m.label)}</b><div class="rm-info">${esc(m.best_for)}</div></td><td class="rm-info">${esc(m.group)}</td>
       <td>${cell(m.int8)}</td><td>${m.full ? cell(m.full) : '-'}</td>
       <td>${!m.int8.ready ? `<button class="rm-mini go" data-id="${m.id}" data-p="int8">⬇ INT8</button>` : ''}${m.full && !m.full.ready ? `<button class="rm-mini" data-id="${m.id}" data-p="${m.full_key}">⬇ ${m.full_key.toUpperCase()}</button>` : ''}${!need ? '<span class="rm-info">Ready</span>' : ''}</td></tr>`;
   });
+  if (d.custom_dir) h += `<tr><td colspan="5" class="rm-info">🧩 Your own BiRefNet checkpoints (.safetensors, .pth): put them in <b>${esc(d.custom_dir)}</b> and click <b>Rescan custom models</b>; they appear in every model list as "Custom: name".</td></tr>`;
   root.innerHTML = h + '</tbody></table>';
 };
 root.addEventListener('click', async (e) => {
@@ -194,18 +202,23 @@ def model_card_html(model_id: str, precision_label: str = "") -> str:
     badges = "".join(f'<span class="rm-badge">{html.escape(b)}</span>' for b in m.badges)
     if m.matting:
         badges += '<span class="rm-badge teal">Soft alpha</span>'
-    te = "bf16" if (m.family == "rmbg3" and vram.effective_tier("Auto") >= 24) else "int8"
+    from .. import presets
+
+    last = presets.load_last_used()
+    te = vram.rmbg3_text_encoder(last.rmbg3_te_precision, last.vram_preset) if m.family == "rmbg3" else "int8"
     files = catalog.files_for(m.id, "int8", te)
     ready = all(is_file_ready(f) for f in files)
     size = sum(f.size for f in files)
     status = ('<span class="rm-badge teal">Downloaded</span>' if ready else
               f'<span class="rm-badge gray">Downloads {size / 1e9:.2f} GB on first use</span>')
+    if catalog.is_custom(m.id):
+        status = '<span class="rm-badge teal">Your file</span>'
     if m.family == "rmbg3":
         res = "~1 MP, any aspect ratio"
         ico = "✨"
     elif m.default_size:
         res = f"{m.default_size[0]}×{m.default_size[1]}"
-        ico = "🧠" if m.backbone == "swin_v1_l" else "⚡"
+        ico = "🧩" if catalog.is_custom(m.id) else ("🧠" if m.backbone == "swin_v1_l" else "⚡")
     else:
         res = "each image's own size"
         ico = "📐"

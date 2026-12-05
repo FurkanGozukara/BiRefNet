@@ -63,3 +63,17 @@ def test_builtin_presets_load():
     for n in names:
         s = presets.load_preset(n)
         assert s is not None and catalog.resolve(s.model)
+
+
+def test_custom_models_discovered(tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "custom_dir", lambda: str(tmp_path))
+    (tmp_path / "my_finetune.pth").write_bytes(b"x")
+    (tmp_path / "other.safetensors").write_bytes(b"x")
+    (tmp_path / "notes.txt").write_text("ignored")
+    ids = [m.id for m in catalog.custom_models()]
+    assert ids == ["custom:my_finetune.pth", "custom:other.safetensors"]
+    m = catalog.resolve("custom:my_finetune.pth")
+    assert m.family == "birefnet" and m.label == "Custom: my_finetune" and not m.backbone
+    assert catalog.files_for(m.id, "int8") == []
+    assert catalog.resolve("Custom: other").id == "custom:other.safetensors"
+    assert catalog.custom_path(m.id) == str(tmp_path / "my_finetune.pth")

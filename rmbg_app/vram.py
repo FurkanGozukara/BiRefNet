@@ -70,6 +70,13 @@ def effective_tier(preset: str) -> int:
     return tier_for(info["total_gb"]) if info else 8
 
 
+def rmbg3_text_encoder(te_setting: str, vram_preset: str) -> str:
+    """Qwen3-VL text encoder precision: BF16 on 24 GB+ tiers (fits beside the INT8 DiT), INT8 below."""
+    if te_setting in ("int8", "bf16"):
+        return te_setting
+    return "bf16" if effective_tier(vram_preset) >= 24 else "int8"
+
+
 # Defaults per tier. BiRefNet batch sizes are for a 1024² working size; larger sizes scale down by area.
 TIER_DEFAULTS = {
     8: {"birefnet_batch": 1, "rmbg3_mp": 1.0, "label": "8 GB: RMBG-3.0 streams DiT blocks; BiRefNet one image at a time"},

@@ -142,12 +142,55 @@ RMBG3_WEIGHTS = {
 }
 
 
+# ---------------------------------------------------------------- custom weights (your own BiRefNet checkpoints)
+CUSTOM_PREFIX = "custom:"
+CUSTOM_EXTS = (".safetensors", ".pth", ".pt", ".bin")
+
+
+def custom_dir() -> str:
+    """Put your own BiRefNet weights here; they show up as "Custom: <file name>"."""
+    return os.path.join(MODELS_DIR, "custom")
+
+
+def is_custom(model_id: str) -> bool:
+    return str(model_id).startswith(CUSTOM_PREFIX)
+
+
+def custom_path(model_id: str) -> str:
+    return os.path.join(custom_dir(), str(model_id)[len(CUSTOM_PREFIX):])
+
+
+def _custom_info(file_name: str) -> ModelInfo:
+    stem = os.path.splitext(file_name)[0]
+    return ModelInfo(CUSTOM_PREFIX + file_name, f"Custom: {stem}", "birefnet", "Custom",
+                     "Your own BiRefNet checkpoint from pretrained_models/custom; the backbone is detected from the weights.",
+                     (1024, 1024), backbone="", default_precision="fp16", badges=("Custom",),
+                     best_for="Your fine-tuned BiRefNet model.")
+
+
+def custom_models() -> List[ModelInfo]:
+    """Custom checkpoints found now (rescanned on every call, so new files appear without a restart)."""
+    try:
+        names = sorted(os.listdir(custom_dir()), key=str.lower)
+    except OSError:
+        return []
+    return [_custom_info(n) for n in names
+            if n.lower().endswith(CUSTOM_EXTS) and os.path.isfile(os.path.join(custom_dir(), n))]
+
+
+def all_models() -> List[ModelInfo]:
+    """Built-in models followed by the custom checkpoints."""
+    return ALL_MODELS + custom_models()
+
+
 def resolve(model_id: str) -> ModelInfo:
     if model_id in BY_ID:
         return BY_ID[model_id]
     if model_id in LEGACY_LABELS:
         return BY_ID[LEGACY_LABELS[model_id]]
-    for m in ALL_MODELS:
+    if is_custom(model_id):
+        return _custom_info(str(model_id)[len(CUSTOM_PREFIX):])
+    for m in all_models():
         if m.label == model_id:
             return m
     raise KeyError(f"unknown model: {model_id}")
@@ -167,6 +210,8 @@ def birefnet_file(model_id: str, precision: str) -> FileSpec:
 def files_for(model_id: str, precision: str, te_precision: str = "int8") -> List[FileSpec]:
     """Every file one model needs at the given precision."""
     m = resolve(model_id)
+    if is_custom(m.id):
+        return []  # your own file: nothing to download
     if m.family == "birefnet":
         return [birefnet_file(m.id, precision)]
     specs = [_spec(r) for r in RMBG3_CONFIG_FILES]

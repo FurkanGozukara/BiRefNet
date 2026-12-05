@@ -18,6 +18,7 @@ Patreon post, installers and full guide: https://www.patreon.com/posts/121679760
 - Queue: add as many jobs as you like; they run in a separate GPU worker and survive restarts. Cancel or force stop.
 - Presets (built-in and your own), VRAM presets for 8 to 32 GB cards, light and dark theme.
 - Models download automatically on first use: multi-connection, resumable, SHA-256 verified.
+- Your own BiRefNet checkpoints (.safetensors / .pth) in `pretrained_models/custom` appear as "Custom: name".
 
 ## Install
 
