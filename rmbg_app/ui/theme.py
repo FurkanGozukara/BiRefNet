@@ -210,6 +210,18 @@ button.rm-pick:hover { filter: brightness(1.08); }
 .row > .form > .block { min-width: 140px; }
 .rm-hide { display: none !important; }
 .gr-group.rm-card .gr-group.rm-card { border: 0 !important; }
+
+/* Phones and narrow windows */
+@media (max-width: 640px) {
+  .main.fillable { padding-left: 8px !important; padding-right: 8px !important; }
+  #rm-hero .html-container, #rm-live .html-container { padding-left: 0 !important; padding-right: 0 !important; }
+  .rm-hero { padding: 12px 14px; gap: 10px; }
+  .rm-title { font-size: 1.2rem; }
+  .rm-chip { white-space: normal; }
+  .rm-live { grid-template-columns: auto 1fr; gap: 10px; }
+  .rm-live-actions { grid-column: 1 / -1; flex-wrap: wrap; }
+  .rm-gpu { width: 100%; }
+}
 """
 
 HEAD = r"""
