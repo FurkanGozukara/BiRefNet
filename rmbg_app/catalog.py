@@ -156,6 +156,14 @@ def is_custom(model_id: str) -> bool:
     return str(model_id).startswith(CUSTOM_PREFIX)
 
 
+def file_tag(model_id: str) -> str:
+    """A model name safe for folder and file names ("custom:my net.pth" -> "custom_my_net")."""
+    if is_custom(model_id):
+        stem = os.path.splitext(str(model_id)[len(CUSTOM_PREFIX):])[0]
+        return "custom_" + "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in stem)
+    return str(model_id)
+
+
 def custom_path(model_id: str) -> str:
     return os.path.join(custom_dir(), str(model_id)[len(CUSTOM_PREFIX):])
 

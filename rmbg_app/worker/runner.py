@@ -324,7 +324,7 @@ class Runner:
         engine, opts = self.get_engine(jid, s, model, precision)
         res_tag = "auto" if model.family == "rmbg3" else (
             f"{opts.size[0]}x{opts.size[1]}" if getattr(opts, "size", None) else "original")
-        tag_dir = f"{model.id}-reso_{res_tag}" if s.organize_by_model else ""
+        tag_dir = f"{catalog.file_tag(model.id)}-reso_{res_tag}" if s.organize_by_model else ""
         ext = "jpg" if post.output_format == "jpg" else post.output_format
 
         def target_dir(p: Path) -> Path:
@@ -393,7 +393,7 @@ class Runner:
                     if post.save_overlay:
                         parts["overlay"] = make_preview(rgb, alpha, "overlay", max_side=100000)
                     d = target_dir(p)
-                    fut = saver.submit(save_outputs, parts, p.name, str(d), post, model.id, res_tag, False,
+                    fut = saver.submit(save_outputs, parts, p.name, str(d), post, catalog.file_tag(model.id), res_tag, False,
                                        s.naming, s.overwrite, info)
                     pending_saves.append((p, fut, matte_path, inf_s))
                 # flush finished saves
@@ -452,9 +452,9 @@ class Runner:
             alpha = apply_matte_ops(matte, post, device="auto", source_alpha=src_alpha)
             cut = compose(rgb, alpha, PostSettings.from_dict({**post.to_dict(), "background": "transparent"}),
                           device="auto")
-            cpath = out_dir / f"{k:02d}_{m.id}.png"
+            cpath = out_dir / f"{k:02d}_{catalog.file_tag(m.id)}.png"
             cut.save(cpath)
-            mpath = out_dir / f"{k:02d}_{m.id}_matte.png"
+            mpath = out_dir / f"{k:02d}_{catalog.file_tag(m.id)}_matte.png"
             Image.fromarray((np.clip(alpha, 0, 1) * 255 + 0.5).astype(np.uint8)).save(mpath)
             item = {"model": m.id, "label": m.label, "precision": prec, "seconds": round(sec, 3),
                     "cutout": str(cpath), "matte": str(mpath)}

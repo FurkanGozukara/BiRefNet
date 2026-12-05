@@ -77,3 +77,8 @@ def test_custom_models_discovered(tmp_path, monkeypatch):
     assert catalog.files_for(m.id, "int8") == []
     assert catalog.resolve("Custom: other").id == "custom:other.safetensors"
     assert catalog.custom_path(m.id) == str(tmp_path / "my_finetune.pth")
+
+
+def test_file_tag_is_path_safe():
+    assert catalog.file_tag("rmbg_3_0") == "rmbg_3_0"
+    assert catalog.file_tag("custom:my net:v2.pth") == "custom_my_net_v2"
