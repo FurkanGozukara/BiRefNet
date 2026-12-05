@@ -94,6 +94,15 @@ class Runner:
             p = "fp32"
         return p
 
+    @staticmethod
+    def te_precision(s: AppSettings) -> str:
+        """Qwen3-VL text encoder precision: BF16 on 24 GB+ (fits beside the INT8 DiT, a little closer to BF16
+        results), INT8 below."""
+        te = s.rmbg3_te_precision
+        if te not in ("int8", "bf16"):
+            te = "bf16" if vram.effective_tier(s.vram_preset) >= 24 else "int8"
+        return te
+
     def ensure_files(self, job: str, model_id: str, precision: str, te_precision: str = "int8", offline=False):
         from ..downloader import DownloadCancelled, ensure_files, is_file_ready
 
@@ -159,12 +168,13 @@ class Runner:
             return self.birefnet, opts
         from ..engines.rmbg3_engine import RMBG3Engine, RMBG3Options, paths_from_models_dir
 
-        key = (precision, s.rmbg3_te_precision)
+        te = self.te_precision(s)
+        key = (precision, te)
         if self.rmbg3 is not None and self.rmbg3_key != key:
             self.rmbg3.unload()
             self.rmbg3 = None
         if self.rmbg3 is None:
-            paths = paths_from_models_dir(MODELS_DIR, "int8" if precision == "int8" else "bf16", s.rmbg3_te_precision)
+            paths = paths_from_models_dir(MODELS_DIR, "int8" if precision == "int8" else "bf16", te)
             self.rmbg3 = RMBG3Engine(paths, self.device, log=lambda m: self.log(m, job))
             self.rmbg3_key = key
         opts = RMBG3Options(steps=s.rmbg3_steps, megapixels=s.rmbg3_megapixels, seed=s.rmbg3_seed,
@@ -178,13 +188,41 @@ class Runner:
         return self.rmbg3, opts
 
     def predict(self, engine, opts, pil_images, progress=None):
+        """Run the engine; on out-of-memory adapt (smaller batch / fewer resident blocks) and retry."""
+        import torch
+
         from ..engines.birefnet_engine import Cancelled as C1
         from ..engines.rmbg3_engine import Cancelled as C2
 
-        try:
-            return engine.predict(pil_images, opts, progress=progress, cancel=self.cancel)
-        except (C1, C2):
-            raise JobCancelled()
+        for attempt in range(4):
+            try:
+                return engine.predict(pil_images, opts, progress=progress, cancel=self.cancel)
+            except (C1, C2):
+                raise JobCancelled()
+            except torch.OutOfMemoryError:
+                gc.collect()
+                torch.cuda.empty_cache()
+                if hasattr(opts, "batch_size") and getattr(opts, "batch_size", 1) > 1:
+                    opts.batch_size = max(1, opts.batch_size // 2)
+                    getattr(engine, "_graphs", {}).clear()
+                    self.log(f"[memory] GPU memory full: retrying with batch size {opts.batch_size}")
+                    continue
+                if hasattr(engine, "make_plan") and engine.plan is not None:
+                    resident = engine.plan.get("resident_blocks", 44)
+                    if resident > 0:
+                        opts.residency = "offload_blocks"
+                        opts.blocks_on_gpu = max(0, (resident if engine.plan["mode"] == "offload_blocks" else 36) - 10)
+                        engine.apply_plan(engine.make_plan(opts))
+                        self.log(f"[memory] GPU memory full: streaming more transformer blocks "
+                                 f"({opts.blocks_on_gpu} kept on the GPU) and retrying")
+                        continue
+                if hasattr(opts, "cuda_graphs") and opts.cuda_graphs:
+                    opts.cuda_graphs = False
+                    getattr(engine, "_graphs", {}).clear()
+                    self.log("[memory] GPU memory full: retrying without CUDA graphs")
+                    continue
+                raise
+        raise torch.OutOfMemoryError("out of memory after adapting batch size and memory plan")
 
     # ------------------------------------------------------------------ jobs
     def run(self, job: dict):
@@ -214,6 +252,13 @@ class Runner:
             print(tb, flush=True)
             msg = _friendly_error(exc)
             self.emit({"t": "done", "job": jid, "status": "error", "error": msg, "trace": tb[-3000:]})
+            if "illegal memory access" in tb or "AcceleratorError" in tb or "CUDA error" in tb:
+                # The CUDA context is unusable after such an error: end this worker so the next job gets a fresh one.
+                import os as _os
+                import time as _time
+
+                _time.sleep(0.5)
+                _os._exit(3)
 
     def unload_all(self) -> dict:
         import torch
@@ -235,7 +280,7 @@ class Runner:
             m = catalog.resolve(mid)
             for prec in job.get("precisions", [self.resolve_precision(s, m)]):
                 self.check_cancel()
-                self.ensure_files(job["id"], m.id, prec, s.rmbg3_te_precision, offline=s.offline_mode)
+                self.ensure_files(job["id"], m.id, prec, self.te_precision(s), offline=s.offline_mode)
                 done.append(f"{m.id}:{prec}")
         return {"downloaded": done}
 
@@ -260,7 +305,7 @@ class Runner:
             out_root = Path(job.get("output_dir") or s.output_dir)
         if not files:
             raise ValueError("No images found to process.")
-        self.ensure_files(jid, model.id, precision, s.rmbg3_te_precision, offline=s.offline_mode)
+        self.ensure_files(jid, model.id, precision, self.te_precision(s), offline=s.offline_mode)
         engine, opts = self.get_engine(jid, s, model, precision)
         res_tag = "auto" if model.family == "rmbg3" else (
             f"{opts.size[0]}x{opts.size[1]}" if getattr(opts, "size", None) else "original")
@@ -382,7 +427,7 @@ class Runner:
             self.check_cancel()
             m = catalog.resolve(mid)
             prec = self.resolve_precision(s, m)
-            self.ensure_files(jid, m.id, prec, s.rmbg3_te_precision, offline=s.offline_mode)
+            self.ensure_files(jid, m.id, prec, self.te_precision(s), offline=s.offline_mode)
             eng, opts = self.get_engine(jid, s, m, prec)
             self.state(jid, "process", f"{m.label}: running ({k + 1}/{len(models)})", k / len(models))
             self.predict(eng, opts, [pil])  # warm (first run includes kernel start-up)
@@ -417,13 +462,14 @@ class Runner:
         info = probe(src)
         step = max(1, int(s.video_frame_step))
         total = max(1, (info["frames"] + step - 1) // step)
-        self.ensure_files(jid, model.id, precision, s.rmbg3_te_precision, offline=s.offline_mode)
+        self.ensure_files(jid, model.id, precision, self.te_precision(s), offline=s.offline_mode)
         engine, opts = self.get_engine(jid, s, model, precision)
         out_dir = Path(job.get("output_dir") or s.output_dir) / "videos"
         out_dir.mkdir(parents=True, exist_ok=True)
         from fractions import Fraction
 
-        fps = info.get("fps_rational") or Fraction(info["fps"]).limit_denominator(100000)
+        fr = info.get("fps_rational")
+        fps = Fraction(str(fr)) if fr else Fraction(float(info["fps"])).limit_denominator(100000)
         fps = fps / step
         outs = VideoOutputs(str(out_dir), Path(src).stem, fps, (info["width"], info["height"]),
                             list(s.video_outputs or ["webm_alpha"]), bg_color=s.video_bg_color,
@@ -450,7 +496,33 @@ class Runner:
                 self.state(jid, "process", f"Frame {done}/{total}", g, el / g * (1 - g) if g > 0 else None,
                            total=total, done=done)
 
-            for frame in iter_frames(src, step=step):
+            import queue as _queue
+            import threading as _threading
+
+            fq: "_queue.Queue" = _queue.Queue(maxsize=16)
+            stop = _threading.Event()
+
+            def _decode():  # decode ahead on a thread while the GPU works
+                try:
+                    for fr in iter_frames(src, step=step):
+                        if stop.is_set():
+                            break
+                        fq.put(fr)
+                finally:
+                    fq.put(None)
+
+            _threading.Thread(target=_decode, daemon=True).start()
+
+            def _frames():
+                while True:
+                    fr = fq.get()
+                    if fr is None:
+                        return
+                    yield fr
+
+            for frame in _frames():
+                if self.cancel.is_set():
+                    stop.set()
                 self.check_cancel()
                 buf.append(frame)
                 if len(buf) >= bs:

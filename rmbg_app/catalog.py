@@ -183,9 +183,9 @@ def local_path(rel: str) -> str:
 def download_groups() -> Dict[str, List[FileSpec]]:
     """Groups for the standalone downloader menu."""
     groups: Dict[str, List[FileSpec]] = {
-        "RMBG-3.0 INT8 (recommended, ~13.6 GB)": files_for("rmbg_3_0", "int8", "int8"),
-        "RMBG-3.0 BF16 transformer + text encoder (max precision, ~25 GB extra)": [
-            _spec(RMBG3_WEIGHTS["dit_bf16"]), _spec(RMBG3_WEIGHTS["te_bf16"])],
+        "RMBG-3.0 for 8-16 GB GPUs (INT8 transformer + INT8 text encoder, ~14 GB)": files_for("rmbg_3_0", "int8", "int8"),
+        "RMBG-3.0 for 24 GB+ GPUs (INT8 transformer + BF16 text encoder, ~18 GB)": files_for("rmbg_3_0", "int8", "bf16"),
+        "RMBG-3.0 BF16 transformer (max precision, 32 GB+, ~16 GB extra)": [_spec(RMBG3_WEIGHTS["dit_bf16"])],
     }
     for prec in ("int8", "fp16"):
         groups[f"All BiRefNet-family models ({prec.upper()})"] = [birefnet_file(m.id, prec) for m in BIREFNET_MODELS]

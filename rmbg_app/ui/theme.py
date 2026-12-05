@@ -190,6 +190,15 @@ button.rm-small { font-weight: 650 !important; border-radius: 10px !important; }
 .rm-rowbar > i { display: block; height: 100%; background: linear-gradient(90deg, #7c3aed, #db2777); }
 .rm-empty { padding: 26px; text-align: center; color: var(--rm-muted); border: 1.5px dashed var(--rm-border); border-radius: 14px; }
 
+/* path fields with a native folder picker */
+.rm-path-row { gap: 6px !important; align-items: flex-end !important; flex-wrap: nowrap !important; }
+.rm-path-row > .form, .rm-path-row > .block { flex: 1 1 auto !important; min-width: 0 !important; }
+button.rm-pick { flex: 0 0 auto !important; min-width: 46px !important; width: 46px !important; height: 42px !important;
+  margin-bottom: 11px !important; padding: 0 !important; font-size: 1.2rem !important; border-radius: 10px !important;
+  border: none !important; color: #fff !important; background: linear-gradient(135deg, #1e40af, #2563eb 60%, #60a5fa) !important;
+  box-shadow: 0 6px 14px -6px rgba(37, 99, 235, .55) !important; }
+button.rm-pick:hover { filter: brightness(1.08); }
+
 /* Gradio form rows: keep field widths readable */
 .row > .form > .block { min-width: 140px; }
 .rm-hide { display: none !important; }

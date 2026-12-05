@@ -194,7 +194,8 @@ def model_card_html(model_id: str, precision_label: str = "") -> str:
     badges = "".join(f'<span class="rm-badge">{html.escape(b)}</span>' for b in m.badges)
     if m.matting:
         badges += '<span class="rm-badge teal">Soft alpha</span>'
-    files = catalog.files_for(m.id, "int8")
+    te = "bf16" if (m.family == "rmbg3" and vram.effective_tier("Auto") >= 24) else "int8"
+    files = catalog.files_for(m.id, "int8", te)
     ready = all(is_file_ready(f) for f in files)
     size = sum(f.size for f in files)
     status = ('<span class="rm-badge teal">Downloaded</span>' if ready else

@@ -41,7 +41,7 @@ def _get_triton_kernel():
             wo = p % Wo
             ki = k // kw
             kj = k % kw
-            obase = off_ptr + (b * 2 * K + 2 * k) * P
+            obase = off_ptr + (b * 2 * K + 2 * k).to(tl.int64) * P
             dy = tl.load(obase + p, mask=pm, other=0.0).to(tl.float32)
             dx = tl.load(obase + P + p, mask=pm, other=0.0).to(tl.float32)
             y = (ho * sh - ph + ki).to(tl.float32) + dy
@@ -64,14 +64,14 @@ def _get_triton_kernel():
             w10 = ly * (1.0 - lx)
             w11 = ly * lx
             if HAS_MASK:
-                mval = tl.load(msk_ptr + (b * K + k) * P + p, mask=pm, other=0.0).to(tl.float32)
+                mval = tl.load(msk_ptr + (b * K + k).to(tl.int64) * P + p, mask=pm, other=0.0).to(tl.float32)
                 w00 = w00 * mval
                 w01 = w01 * mval
                 w10 = w10 * mval
                 w11 = w11 * mval
             c = cb * BLOCK_C + tl.arange(0, BLOCK_C)
             cm = c < C
-            xb = x_ptr + (b * C + c)[:, None] * (H * W)
+            xb = x_ptr + (b * C + c).to(tl.int64)[:, None] * (H * W)
             i00 = (y0 * W + x0)[None, :]
             i01 = (y0 * W + x1)[None, :]
             i10 = (y1 * W + x0)[None, :]
@@ -81,7 +81,7 @@ def _get_triton_kernel():
             a += tl.load(xb + i01, mask=m2 & v01[None, :], other=0.0).to(tl.float32) * w01[None, :]
             a += tl.load(xb + i10, mask=m2 & v10[None, :], other=0.0).to(tl.float32) * w10[None, :]
             a += tl.load(xb + i11, mask=m2 & v11[None, :], other=0.0).to(tl.float32) * w11[None, :]
-            dst = col_ptr + ((b * C + c) * K + k)[:, None] * P + p[None, :]
+            dst = col_ptr + ((b * C + c) * K + k).to(tl.int64)[:, None] * P + p[None, :]
             tl.store(dst, a.to(col_ptr.dtype.element_ty), mask=m2 & pm[None, :])
 
         _TRITON["kernel"] = _dcn_im2col
@@ -107,17 +107,23 @@ def deform_conv2d_triton(x, offset, weight, bias=None, stride=1, padding=0, mask
     x = x.contiguous()
     offset = offset.contiguous()
     mask = None if mask is None else mask.contiguous()
-    cols = torch.empty(B, C * K, P, device=x.device, dtype=x.dtype)
+    # One image at a time with one reused column buffer: at batch 8 x 2560x1440 a full-batch im2col would
+    # need ~11 GB and more elements than 32-bit indices address.
+    cols = torch.empty(1, C * K, P, device=x.device, dtype=x.dtype)
+    w2 = weight.reshape(O, C * K).to(x.dtype)
+    out = torch.empty(B, O, P, device=x.device, dtype=x.dtype)
     BLOCK_P, BLOCK_C = 64, 16
-    grid = (triton.cdiv(P, BLOCK_P), K, B * triton.cdiv(C, BLOCK_C))
+    grid = (triton.cdiv(P, BLOCK_P), K, triton.cdiv(C, BLOCK_C))
     try:
-        kern[grid](x, offset, mask if mask is not None else offset, cols, C, H, W, Ho, Wo, P, K, kw,
-                   sh, sw, ph, pw, HAS_MASK=mask is not None, BLOCK_P=BLOCK_P, BLOCK_C=BLOCK_C, num_warps=8)
+        for b in range(B):
+            mb = mask[b:b + 1] if mask is not None else offset[b:b + 1]
+            kern[grid](x[b:b + 1], offset[b:b + 1], mb, cols, C, H, W, Ho, Wo, P, K, kw,
+                       sh, sw, ph, pw, HAS_MASK=mask is not None, BLOCK_P=BLOCK_P, BLOCK_C=BLOCK_C, num_warps=8)
+            torch.matmul(w2, cols[0], out=out[b])
     except Exception as exc:  # Triton compiler / driver problem on this PC: fall back for good
         print(f"[DCN] Triton kernel unavailable ({str(exc)[:160]}); using the grid_sample implementation")
         _TRITON["kernel"] = None
         return None
-    out = torch.matmul(weight.reshape(O, C * K).to(x.dtype), cols)  # B, O, P
     out = out.view(B, O, Ho, Wo)
     if bias is not None:
         out = out + bias.to(out.dtype).view(1, O, 1, 1)

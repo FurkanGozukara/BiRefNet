@@ -72,20 +72,20 @@ def effective_tier(preset: str) -> int:
 
 # Defaults per tier. BiRefNet batch sizes are for a 1024² working size; larger sizes scale down by area.
 TIER_DEFAULTS = {
-    8: {"birefnet_batch": 2, "rmbg3_mp": 1.0, "label": "8 GB: RMBG-3.0 streams DiT blocks; BiRefNet batch 2"},
-    10: {"birefnet_batch": 3, "rmbg3_mp": 1.0, "label": "10 GB: RMBG-3.0 streams some DiT blocks; BiRefNet batch 3"},
-    12: {"birefnet_batch": 4, "rmbg3_mp": 1.0, "label": "12 GB: RMBG-3.0 streams a few DiT blocks; BiRefNet batch 4"},
-    16: {"birefnet_batch": 6, "rmbg3_mp": 1.0, "label": "16 GB: RMBG-3.0 swaps the text encoder; BiRefNet batch 6"},
-    24: {"birefnet_batch": 8, "rmbg3_mp": 1.0, "label": "24 GB: RMBG-3.0 fully on GPU; BiRefNet batch 8"},
-    32: {"birefnet_batch": 12, "rmbg3_mp": 1.0, "label": "32 GB+: everything on GPU, BF16 RMBG-3.0 possible"},
+    8: {"birefnet_batch": 1, "rmbg3_mp": 1.0, "label": "8 GB: RMBG-3.0 streams DiT blocks; BiRefNet one image at a time"},
+    10: {"birefnet_batch": 1, "rmbg3_mp": 1.0, "label": "10 GB: RMBG-3.0 streams some DiT blocks; BiRefNet one at a time"},
+    12: {"birefnet_batch": 2, "rmbg3_mp": 1.0, "label": "12 GB: RMBG-3.0 streams a few DiT blocks; BiRefNet batch 2"},
+    16: {"birefnet_batch": 2, "rmbg3_mp": 1.0, "label": "16 GB: RMBG-3.0 swaps the text encoder; BiRefNet batch 2"},
+    24: {"birefnet_batch": 4, "rmbg3_mp": 1.0, "label": "24 GB: RMBG-3.0 fully on GPU; BiRefNet batch 4"},
+    32: {"birefnet_batch": 4, "rmbg3_mp": 1.0, "label": "32 GB+: everything on GPU, BF16 RMBG-3.0 possible"},
 }
 
 
 def birefnet_batch(tier: int, w: int, h: int, lite: bool = False) -> int:
     base = TIER_DEFAULTS.get(tier, TIER_DEFAULTS[8])["birefnet_batch"]
     scale = (1024 * 1024) / max(1, w * h)
-    n = int(base * scale * (2.5 if lite else 1.0))
-    return max(1, min(16, n))
+    n = int(base * min(1.0, scale) * (2 if lite else 1))
+    return max(1, min(8, n))
 
 
 def describe(preset: str) -> str:

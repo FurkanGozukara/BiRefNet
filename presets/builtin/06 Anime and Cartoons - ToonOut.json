@@ -11,7 +11,7 @@
   "rmbg3_megapixels": 1.0,
   "rmbg3_steps": 4,
   "rmbg3_seed": 0,
-  "rmbg3_te_precision": "int8",
+  "rmbg3_te_precision": "auto",
   "rmbg3_residency": "auto",
   "rmbg3_blocks_on_gpu": -1,
   "vram_preset": "Auto",

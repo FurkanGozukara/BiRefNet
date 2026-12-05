@@ -54,7 +54,7 @@ class AppSettings:
     rmbg3_megapixels: float = 1.0
     rmbg3_steps: int = 4
     rmbg3_seed: int = 0
-    rmbg3_te_precision: str = "int8"
+    rmbg3_te_precision: str = "auto"
     rmbg3_residency: str = "auto"
     rmbg3_blocks_on_gpu: int = -1
     # memory

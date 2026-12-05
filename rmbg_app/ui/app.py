@@ -21,6 +21,7 @@ from ..config import OUTPUTS_DIR, TEMP_DIR
 from ..settings import (AppSettings, BACKGROUNDS, OUTPUT_FORMATS, PRECISIONS, RESOLUTION_MODES, RMBG3_RESIDENCY,
                         VIDEO_OUTPUTS, VRAM_PRESETS)
 from . import live
+from .pickers import folder_field
 
 PREVIEW_DIR = Path(os.environ.get("GRADIO_TEMP_DIR") or (Path(TEMP_DIR) / "gradio")) / "previews"  # no cache copy
 PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
@@ -52,6 +53,12 @@ def open_folder(path: str):
         return gr.Info(f"Opened {path}")
     except Exception as exc:
         return gr.Warning(f"Could not open the folder ({exc}). Path: {path}")
+
+
+def model_line(model_id: str) -> str:
+    m = catalog.resolve(model_id)
+    return (f'<div class="rm-result-meta"><span>Model: <b>{m.label}</b></span>'
+            f'<span>change it on the ✂ Remove Background tab or with a preset</span></div>')
 
 
 def quick_from_settings(s: AppSettings) -> str:
@@ -310,7 +317,7 @@ def build_ui(qm) -> gr.Blocks:
                                 S["shadow_opacity"] = gr.Slider(0.05, 0.9, value=s0.shadow_opacity, step=0.05,
                                                                 label="Shadow opacity")
                             with gr.Row():
-                                S["output_dir"] = gr.Textbox(value=s0.output_dir, label="Output folder", scale=3)
+                                S["output_dir"] = folder_field("Output folder", s0.output_dir, scale=3)
                                 S["naming"] = gr.Textbox(value=s0.naming, label="File name", scale=1,
                                                          info="{name} = input name; e.g. {name}_cutout")
                             with gr.Row():
@@ -326,15 +333,16 @@ def build_ui(qm) -> gr.Blocks:
                             step("1", "Images", "upload many files, or point at a folder")
                             batch_files = gr.File(file_count="multiple", file_types=["image"], label="Upload images",
                                                   height=150)
-                            S["batch_input"] = gr.Textbox(value=s0.batch_input, label="…or input folder",
-                                                          placeholder=r"D:\photos\products")
+                            S["batch_input"] = folder_field("…or input folder", s0.batch_input,
+                                                            placeholder=r"D:\photos\products")
                             with gr.Row():
                                 S["recursive"] = gr.Checkbox(value=s0.recursive, label="Include subfolders")
                                 S["mirror_structure"] = gr.Checkbox(value=s0.mirror_structure, label="Mirror folder tree")
                                 S["skip_existing"] = gr.Checkbox(value=s0.skip_existing, label="Skip already processed")
-                            S["batch_output"] = gr.Textbox(value=s0.batch_output, label="Output folder",
-                                                           placeholder="empty = <input folder>_rmbg (folders) or the default outputs folder")
+                            S["batch_output"] = folder_field("Output folder", s0.batch_output,
+                                                             placeholder="empty = <input folder>_rmbg (folders) or the default outputs folder")
                             S["display_images"] = gr.Checkbox(value=s0.display_images, label="Show results while processing")
+                        batch_model = gr.HTML(model_line(s0.model), padding=False)
                         gr.HTML('<div class="rm-info">The model, precision, background, matte and output options are '
                                 'shared with the first tab and the presets.</div>', padding=False)
                         with gr.Row():
@@ -355,6 +363,7 @@ def build_ui(qm) -> gr.Blocks:
                         with gr.Group(elem_classes="rm-card"):
                             step("1", "Video", "MP4, MOV, MKV, WebM…")
                             video_in = gr.Video(sources=["upload"], label="Input video", height=320)
+                            video_model = gr.HTML(model_line(s0.model), padding=False)
                             S["video_outputs"] = gr.CheckboxGroup(VID_CHOICES, value=s0.video_outputs,
                                                                   label="Outputs")
                             with gr.Row():
@@ -449,7 +458,8 @@ def build_ui(qm) -> gr.Blocks:
                                                              info="Distilled for 4")
                             with gr.Row():
                                 S["rmbg3_seed"] = gr.Number(value=s0.rmbg3_seed, precision=0, label="Seed")
-                                S["rmbg3_te_precision"] = gr.Dropdown([("INT8 ConvRot", "int8"), ("BF16", "bf16")],
+                                S["rmbg3_te_precision"] = gr.Dropdown([("Auto (BF16 on 24 GB+, else INT8)", "auto"),
+                                                                       ("INT8 ConvRot", "int8"), ("BF16", "bf16")],
                                                                       value=s0.rmbg3_te_precision, label="Text encoder")
                             with gr.Row():
                                 S["rmbg3_residency"] = gr.Dropdown(RES_CHOICES, value=s0.rmbg3_residency,
@@ -504,6 +514,8 @@ def build_ui(qm) -> gr.Blocks:
                 v = getattr(s, f)
                 if f == "model":
                     v = catalog.resolve(v).id
+                elif f == "bg_image" and (not v or not os.path.isfile(str(v))):
+                    v = None  # an empty path would make Gradio open the app folder as an image
                 out.append(gr.update(value=v))
             return out
 
@@ -550,8 +562,8 @@ def build_ui(qm) -> gr.Blocks:
         url_btn.click(load_url, inputs=[url], outputs=[inp])
         url.submit(load_url, inputs=[url], outputs=[inp])
 
-        S["model"].change(lambda m: live.model_card_html(m), inputs=[S["model"]], outputs=[model_card],
-                          show_progress="hidden", queue=False)
+        S["model"].change(lambda m: (live.model_card_html(m), model_line(m), model_line(m)), inputs=[S["model"]],
+                          outputs=[model_card, batch_model, video_model], show_progress="hidden", queue=False)
         S["resolution_mode"].change(lambda r: gr.update(visible=r == "Custom"), inputs=[S["resolution_mode"]],
                                     outputs=[custom_row], show_progress="hidden", queue=False)
 
