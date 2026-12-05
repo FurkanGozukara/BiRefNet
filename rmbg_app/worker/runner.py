@@ -103,6 +103,12 @@ class Runner:
     def ensure_files(self, job: str, model_id: str, precision: str, te_precision: str = "int8", offline=False):
         from ..downloader import DownloadCancelled, ensure_files, is_file_ready
 
+        if catalog.resolve(model_id).family == "rmbg3" and self.device == "cuda":
+            import torch
+
+            if torch.cuda.get_device_capability()[0] < 8:
+                raise RuntimeError("RMBG-3.0 needs an NVIDIA GPU with BF16 support (RTX 30-series, A-series or newer). "
+                                   "On this GPU use RMBG-2.0 or a BiRefNet model: they run in FP16 and INT8 here.")
         specs = catalog.files_for(model_id, precision, te_precision)
         missing = [sp for sp in specs if not is_file_ready(sp)]
         if not missing:

@@ -1,21 +1,29 @@
---extra-index-url https://download.pytorch.org/whl/cu124
-torch==2.5.1
-torchvision
-numpy<2
-opencv-python
-timm
-scipy
-scikit-image
-kornia
-einops
-transformers==4.42.4
-tqdm
-prettytable
-tabulate
-gradio==4.44.1
-huggingface-hub>0.25
+--extra-index-url https://download.pytorch.org/whl/cu130
+torch==2.13.0+cu130
+torchvision==0.28.0+cu130
+
+# Sage Attention: 1.43x faster RMBG-3.0 than the default attention (tested); pre-compiled wheels
+sageattention @ https://huggingface.co/MonsterMMORPG/Wan_GGUF/resolve/main/sageattention-2.2.0+cu130.torch2.13.sm75triton.sm86.sm89.sm120a-cp310-abi3-win_amd64.whl ; sys_platform == 'win32'
+sageattention @ https://huggingface.co/MonsterMMORPG/Wan_GGUF/resolve/main/sageattention-2.2.0.post38+cu130.torch2.13.gd1a57a5.sm80.sm86.sm89.sm90a.sm100a.sm103a.sm120a.sm121a-py310-none-linux_x86_64.whl ; sys_platform == 'linux'
+
+triton<3.8; sys_platform == 'linux'
+triton-windows<3.8; sys_platform == 'win32'
+
+# INT8 ConvRot kernels (W8A8 INT8 tensor-core GEMMs)
+comfy-kitchen[cublas]>=0.2.42
+
+gradio==6.33.0
+diffusers>=0.43.0
+transformers>=5.0
 accelerate
-hf_transfer
-xformers==0.0.28.post3
-matplotlib
-pydantic==2.10.6
+huggingface_hub
+hf_xet
+safetensors
+einops
+numpy
+pillow
+pillow-heif
+opencv-python
+requests
+tqdm
+av
