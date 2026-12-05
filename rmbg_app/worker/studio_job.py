@@ -302,19 +302,25 @@ class StudioJob:
                 "per_image_s": round((time.time() - t0) / max(1, len(paths)), 3)}
 
     # --------------------------------------------------------------- video
-    def scene_cuts(self, src: str, a: int, b: int) -> List[int]:
-        """Source frames in (a, b) that start a new shot (VRMBG-3.0's tested hard-cut detector, CPU)."""
+    def scene_cuts(self, src: str, a: int, b: int, min_gap: int = 1) -> List[int]:
+        """Source frames in (a, b) that start a new shot (VRMBG-3.0's tested hard-cut detector, CPU). Cuts less
+        than ``min_gap`` frames apart form one burst (flashes, strobe edits) and only its last cut is kept: the
+        steady shot starts after the burst, and shots of a frame or two would only restart the tracker."""
         from ..engines.vrmbg3_engine import SceneCutDetector
         from .video_job import FramePump
 
-        det, cuts = SceneCutDetector(), []
+        det, cuts, last = SceneCutDetector(), [], 0
         self.r.state(self.jid, "process", "Looking for scene cuts", 0.0)
         pump = FramePump(src, a, b, 1)
         try:
             for i, rgb in pump:
                 self.r.check_cancel()
                 if det(rgb):
-                    cuts.append(a + i)
+                    if cuts and a + i - last < min_gap:
+                        cuts[-1] = a + i  # same burst: the later cut starts the steady shot
+                    else:
+                        cuts.append(a + i)
+                    last = a + i
         finally:
             pump.stop()
         return cuts
@@ -442,7 +448,7 @@ class StudioJob:
             tracked = mam.track_video(_reader(src, a, b), prompts, matter_max_size=self.matter_size(),
                                       cancel=self.r.cancel, num_frames=total, output="torch")
         else:
-            cuts = self.scene_cuts(src, a, b) if (s.video_scene_reset and total > 1) else []
+            cuts = self.scene_cuts(src, a, b, max(6, round(fps * 0.4))) if (s.video_scene_reset and total > 1) else []
             if cuts:
                 self.log(f"[Studio] {len(cuts)} scene cut(s): each shot is followed on its own"
                          + (" (the concepts are found again in every shot)" if concepts and not e.get("exemplar")

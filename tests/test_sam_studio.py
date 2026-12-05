@@ -413,7 +413,7 @@ def test_run_video_tracks_each_shot_on_its_own(tmp_path, clip, monkeypatch):
     r = FakeRunner()
     r.sam = ShotSAM()
     cut = N // 2
-    monkeypatch.setattr(sj.StudioJob, "scene_cuts", lambda self, src, a, b: [cut])
+    monkeypatch.setattr(sj.StudioJob, "scene_cuts", lambda self, src, a, b, min_gap=1: [cut])
     extra = {"media": "video", "concepts": ["person"], "keep": None, "frame_index": 0}
     out = sj.StudioJob(r, _job(tmp_path, "sam_run", [clip], extra, sam_effect="highlight", sam_detect_every=5,
                                sam_exports=["effect", "json"], audio_codec="none")).run()
@@ -428,7 +428,7 @@ def test_run_video_tracks_each_shot_on_its_own(tmp_path, clip, monkeypatch):
 def test_run_video_without_cuts_is_one_run(tmp_path, clip, monkeypatch):
     r = FakeRunner()
     r.sam = ShotSAM()
-    monkeypatch.setattr(sj.StudioJob, "scene_cuts", lambda self, src, a, b: [])
+    monkeypatch.setattr(sj.StudioJob, "scene_cuts", lambda self, src, a, b, min_gap=1: [])
     extra = {"media": "video", "concepts": ["person"], "keep": [1], "frame_index": 3}
     out = sj.StudioJob(r, _job(tmp_path, "sam_run", [clip], extra, sam_effect="pixelate", sam_exports=["effect"],
                                audio_codec="none")).run()
@@ -459,3 +459,29 @@ def test_scene_cuts_finds_a_hard_cut(tmp_path):
     job = sj.StudioJob(FakeRunner(), _job(tmp_path, "sam_run", [p], {"media": "video", "concepts": ["x"]}))
     assert job.scene_cuts(str(p), 0, 20) == [10]
     assert job.scene_cuts(str(p), 12, 20) == []
+
+
+def test_cut_detector_dark_footage_and_bursts(tmp_path):
+    """A night-scene cut (strong histogram change, small thumbnail change) counts; a burst of cuts keeps the first."""
+    from rmbg_app.engines.vrmbg3_engine import SceneCutDetector
+
+    d = SceneCutDetector()
+    d.scores = lambda rgb: rgb  # feed (hist, diff) pairs directly
+    assert d((0.231, 0.048)) and d((0.25, 0.045))          # dark cuts measured on a film clip
+    assert not d((0.09, 0.046)) and not d((0.11, 0.033))   # fast motion measured on single-shot clips
+    p = tmp_path / "burst.mp4"
+    with av.open(str(p), "w") as c:
+        vs = c.add_stream("libx264", rate=25)
+        vs.width, vs.height, vs.pix_fmt = 64, 48, "yuv444p"
+        vs.options = {"qp": "0", "preset": "ultrafast"}
+        for i in range(30):
+            img = np.zeros((48, 64, 3), np.uint8)
+            img[:] = (240, 240, 240) if (10 <= i < 16 and i % 2 == 0) else (30, 60, 90) if i < 20 else (200, 120, 20)
+            for pkt in vs.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
+                c.mux(pkt)
+        for pkt in vs.encode(None):
+            c.mux(pkt)
+    job = sj.StudioJob(FakeRunner(), _job(tmp_path, "sam_run", [p], {"media": "video", "concepts": ["x"]}))
+    assert job.scene_cuts(str(p), 0, 30) == [10, 11, 12, 13, 14, 15, 20]
+    assert job.scene_cuts(str(p), 0, 30, min_gap=6) == [20]  # flashes 10-15 and the cut at 20: one burst, its last cut
+    assert job.scene_cuts(str(p), 0, 30, min_gap=5) == [15, 20]

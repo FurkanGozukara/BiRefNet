@@ -85,12 +85,18 @@ class SceneCutDetector:
     keeps the histogram, a cut between two similar-looking shots still changes the thumbnail. Measured on 7 clips
     (2,998 consecutive pairs: hist <= 0.029, diff <= 0.018) and 38 cuts built between different clips (hist >=
     0.154, diff >= 0.123): the defaults sit about 2.5x from both sides (dev_work/vrmbg3/REPORT.md).
+    Dark film footage changes the thumbnail little at a cut (two cuts of a night scene: hist 0.23 / 0.25, diff
+    0.048 / 0.045), so a strong histogram change also counts with a smaller difference: ``hist >= strong_hist`` and
+    ``diff >= strong_diff``. No single-shot clip measured on 2026-12-06 (13 clips, real-time motion, a dog running
+    at the lens) went above hist 0.09.
     """
 
     def __init__(self, hist_threshold: float = 0.08, diff_threshold: float = 0.05, width: int = 256,
-                 bins: int = 32):
+                 bins: int = 32, strong_hist: float = 0.18, strong_diff: float = 0.03):
         self.hist_threshold = float(hist_threshold)
         self.diff_threshold = float(diff_threshold)
+        self.strong_hist = float(strong_hist)
+        self.strong_diff = float(strong_diff)
         self.width = int(width)
         self.bins = int(bins)
         self.reset()
@@ -127,7 +133,8 @@ class SceneCutDetector:
     def __call__(self, rgb) -> bool:
         """True when ``rgb`` starts a new shot (never for the first frame)."""
         hd, dd = self.scores(rgb)
-        return hd >= self.hist_threshold and dd >= self.diff_threshold
+        return (hd >= self.hist_threshold and dd >= self.diff_threshold) or \
+            (hd >= self.strong_hist and dd >= self.strong_diff)
 
 
 def detect_scene_cut(prev_rgb: np.ndarray, rgb: np.ndarray, hist_threshold: float = 0.08,
