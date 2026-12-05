@@ -207,8 +207,9 @@ def model_card_html(model_id: str, precision_label: str = "") -> str:
     last = presets.load_last_used()
     te = vram.rmbg3_text_encoder(last.rmbg3_te_precision, last.vram_preset) if m.family == "rmbg3" else "int8"
     files = catalog.files_for(m.id, "int8", te)
-    ready = all(is_file_ready(f) for f in files)
-    size = sum(f.size for f in files)
+    missing = [f for f in files if not is_file_ready(f)]
+    ready = not missing
+    size = sum(f.size for f in missing)  # only what still has to come down
     status = ('<span class="rm-badge teal">Downloaded</span>' if ready else
               f'<span class="rm-badge gray">Downloads {size / 1e9:.2f} GB on first use</span>')
     if catalog.is_custom(m.id):
