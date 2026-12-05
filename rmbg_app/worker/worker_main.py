@@ -56,6 +56,22 @@ def worker_entry(req_q, evt_q, cancel_evt, env: dict):
                 except Exception:
                     pass
 
+    def parent_watch():
+        """Exit when the app process is gone (killed, crashed, pod restart), so no orphan keeps holding VRAM."""
+        import multiprocessing as mp
+
+        parent = mp.parent_process()
+        start_ppid = os.getppid()
+        while True:
+            time.sleep(2.0)
+            try:
+                gone = (parent is not None and not parent.is_alive()) or (os.name != "nt" and os.getppid() != start_ppid)
+            except Exception:
+                gone = False
+            if gone:
+                os._exit(0)
+
+    threading.Thread(target=parent_watch, daemon=True).start()
     try:
         import torch  # noqa: F401
 
