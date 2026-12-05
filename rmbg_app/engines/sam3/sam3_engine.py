@@ -447,11 +447,17 @@ class SAM3Engine:
             keep = torch.nonzero(scores > score_threshold).flatten()
             keep = keep[torch.argsort(scores[keep], descending=True)][:max_objects]
             if keep.numel():
-                probs = self._upsample_logits(out["masks"][0, keep].unsqueeze(1), (H, W))
                 bxs = out["boxes"][0, keep].float() * torch.tensor([W, H, W, H], device=self.device)
-                for i in range(keep.numel()):
-                    res.append({"mask": probs[i] if return_torch else probs[i].cpu().numpy(),
-                                "score": float(scores[keep[i]]), "box": [float(v) for v in bxs[i].tolist()], "obj_id": i})
+                # full-size masks a chunk at a time (about 512 MB): 190 matches on a 10 MP photo would need 8 GB at once
+                step = max(1, int((512 << 20) // max(1, H * W * 4)))
+                for s0 in range(0, keep.numel(), step):
+                    probs = self._upsample_logits(out["masks"][0, keep[s0:s0 + step]].unsqueeze(1), (H, W))
+                    for k in range(probs.shape[0]):
+                        i = s0 + k
+                        res.append({"mask": probs[k] if return_torch else probs[k].cpu().numpy(),
+                                    "score": float(scores[keep[i]]), "box": [float(v) for v in bxs[i].tolist()],
+                                    "obj_id": i})
+                    del probs
             return res
         if points is None and box is None:
             raise ValueError("segment_image needs text, points or a box")
