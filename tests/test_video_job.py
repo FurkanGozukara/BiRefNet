@@ -145,6 +145,40 @@ def test_subject_text_tracks_in_lockstep(out_dir, src):
     assert f[4: H // 2 - 4, 4: W // 2 - 4].mean() > 0.9 and f[H // 2 + 4:].mean() < 0.05 and f[:, W // 2 + 4:].mean() < 0.05
 
 
+def test_subject_several_concepts(out_dir, src):
+    """"person, cup; milk jug" keeps every one of them: one text prompt per concept, as in SAM 3.1 Studio."""
+    r = FakeRunner()
+    extra = {"subject": {"mode": "text", "frame_index": 0, "keep": None}, "end_s": 0.5}
+    vj.VideoJob(r, _job(out_dir, src, extra, video_engine="vrmbg3", video_subject="text",
+                        video_subject_text="person, cup; milk jug")).run()
+    sam = r.engines["sam3"]
+    assert sam.mode == "all_instances" and [p["text"] for p in sam.prompts] == ["person", "cup", "milk jug"]
+
+
+def test_find_concepts_numbers_every_match():
+    found = vj.find_concepts(FakeSAM(), np.zeros((H, W, 3), np.uint8), "person, cup")
+    assert [d["obj_id"] for d in found] == [1, 2, 3, 4]
+    assert [d["label"] for d in found] == ["person", "person", "cup", "cup"]
+
+
+class NothingSAM(FakeSAM):
+    def track_video(self, frames, prompts, mode="selected", cancel=None, num_frames=None, **kw):
+        self.prompts, self.mode = prompts, mode
+        for i, _rgb in frames:
+            yield i, {}
+
+
+def test_subject_found_nowhere_fails(out_dir, src):
+    """An empty video is never handed back as a finished result."""
+    r = FakeRunner()
+    r.engines["sam3"] = NothingSAM()
+    extra = {"subject": {"mode": "text", "frame_index": 0, "keep": None}, "end_s": 0.5}
+    with pytest.raises(RuntimeError, match="on no frame"):
+        vj.VideoJob(r, _job(out_dir, src, extra, video_engine="vrmbg3", video_subject="text",
+                            video_subject_text="unicorn")).run()
+    assert not list(Path(out_dir).glob("videos/*_mask.mp4"))
+
+
 def test_subject_ticked_masks_and_step(out_dir, src):
     r = FakeRunner()
     extra = {"subject": {"mode": "text", "frame_index": 5, "keep": [2]}}

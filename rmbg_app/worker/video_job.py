@@ -153,6 +153,19 @@ def sam_tracking_params(tier: int) -> dict:
     return {"detect_every": 1, "max_objects": 64}
 
 
+def find_concepts(sam, rgb: np.ndarray, text: str, **kw) -> list:
+    """Every SAM 3.1 match of each concept in ``text`` ("person, cup, milk jug": commas or semicolons separate them),
+    numbered 1..N in concept order, so Find subject's numbers and the job's ticked numbers agree."""
+    from ..processing.sam_fx import parse_concepts
+
+    out = []
+    for c in parse_concepts(text):
+        out.extend(dict(d, label=c) for d in sam.segment_image(rgb, text=c, **kw))
+    for i, d in enumerate(out):
+        d["obj_id"] = i + 1
+    return out
+
+
 class MaskSpool:
     """Subject masks on disk between the SAM 3.1 pass and the matting pass: uint8, long side <= ``side``."""
 
@@ -268,11 +281,14 @@ class VideoJob:
                 raise RuntimeError("Click the subject on the picture in the Subject step first.")
             return [{"frame_index": k_rel, "obj_id": 1, "points": pts, "labels": sub.get("labels") or [1] * len(pts)}], \
                 "selected"
+        from ..processing.sam_fx import parse_concepts
+
         text = s.video_subject_text.strip()
         keep = sub.get("keep")
         if keep is None:
-            return [{"frame_index": k_rel, "obj_id": 1, "text": text}], "all_instances"
-        found = [d for d in sam.segment_image(frame_k, text=text) if int(d["obj_id"]) in set(int(x) for x in keep)]
+            # one text prompt per concept (as in SAM 3.1 Studio): "person, cup" keeps the person and the cup
+            return [{"frame_index": k_rel, "obj_id": 1, "text": c} for c in parse_concepts(text)], "all_instances"
+        found = [d for d in find_concepts(sam, frame_k, text) if int(d["obj_id"]) in set(int(x) for x in keep)]
         if not found:
             raise RuntimeError(f'SAM 3.1 found none of the ticked "{text}" matches on the picked frame. Press Find '
                                "subject again or pick another frame.")
@@ -293,7 +309,7 @@ class VideoJob:
         if s.video_subject == "text":
             r.free_for_video({"sam3", "mam2"}, s)
             sam = r.get_video_engine(self.jid, "sam3", s)
-            found = sam.segment_image(frame_k, text=s.video_subject_text.strip())
+            found = find_concepts(sam, frame_k, s.video_subject_text)
             keep = sub.get("keep")
             if keep is not None:
                 found = [d for d in found if int(d["obj_id"]) in set(int(x) for x in keep)]
@@ -498,6 +514,7 @@ class VideoJob:
         pumps: List[FramePump] = []
         started = time.time()
         done = 0
+        seen = [0]  # frames where the subject mask holds something
         cuts: List[int] = []
 
         def pump() -> FramePump:
@@ -539,6 +556,8 @@ class VideoJob:
                               for (i, m), (j, rgb) in _lockstep(tracked, pump()))
                 else:
                     stream = ((i, rgb, None) for i, rgb in pump())
+                if subject != "all":
+                    stream = _count_subject(stream, seen)
 
                 if engine == "vrmbg3":
                     pending: "collections.deque" = collections.deque()
@@ -612,6 +631,11 @@ class VideoJob:
                             flush()
                     if buf:
                         flush()
+            if subject != "all" and engine != "mam2" and done and not seen[0]:
+                # never hand back an empty video as a finished result
+                what = f'"{s.video_subject_text.strip()}"' if subject == "text" else "the clicked subject"
+                raise RuntimeError(f"SAM 3.1 found {what} on no frame of this video. Try other words (several are "
+                                   "fine, separated by commas: person, cup), another frame to pick on, or clicks.")
             paths = outs.close()
         except BaseException as exc:
             for p in pumps:
@@ -639,6 +663,14 @@ class VideoJob:
 
 def _or_zeros(mask, rgb):
     return mask if mask is not None else np.zeros(rgb.shape[:2], np.float32)
+
+
+def _count_subject(stream, seen: list):
+    """Pass (rel, rgb, mask) through; seen[0] counts the frames whose subject mask is not empty."""
+    for i, rgb, m in stream:
+        if m is not None and float(np.max(m)) > 0.5:
+            seen[0] += 1
+        yield i, rgb, m
 
 
 def _lockstep(a, b):

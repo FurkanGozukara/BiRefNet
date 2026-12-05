@@ -326,7 +326,7 @@ def build_ui(qm) -> gr.Blocks:
                             S["image_subject_text"] = gr.Textbox(value=s0.image_subject_text,
                                                                  label="Keep only (optional, SAM 3.1)",
                                                                  placeholder="e.g. the dog · the man on the left · "
-                                                                             "red car — empty keeps everything",
+                                                                             "person, guitar — empty keeps everything",
                                                                  info="Removes everything else, even other subjects")
                         with gr.Row():
                             run_btn = gr.Button("✂ Remove Background", variant="primary", elem_classes="rm-go", scale=3)
@@ -477,7 +477,7 @@ def build_ui(qm) -> gr.Blocks:
                             S["video_subject"] = gr.Radio(VID_SUBJECT_CHOICES, value=s0.video_subject, label="Keep",
                                                           show_label=False, elem_classes="rm-seg")
                             S["video_subject_text"] = gr.Textbox(value=s0.video_subject_text, label="What to keep",
-                                                                 placeholder="person · the dog · red car · guitar",
+                                                                 placeholder="person · the dog · several: person, cup, milk jug",
                                                                  visible=s0.video_subject == "text")
                             with gr.Group(visible=s0.video_subject != "all") as subject_box:
                                 pick_time = gr.Slider(0, 1, value=0, step=0.04, label="Frame to pick on (s)")

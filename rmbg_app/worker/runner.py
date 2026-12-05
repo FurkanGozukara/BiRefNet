@@ -365,12 +365,12 @@ class Runner:
 
     def keep_subject(self, jid: str, s: AppSettings, rgbs, mattes, text: str):
         """Image tab "Keep only": limit each matte to what SAM 3.1 finds for ``text`` (every match)."""
-        from .video_job import restrict_to_subject
+        from .video_job import find_concepts, restrict_to_subject
 
         sam = self.get_video_engine(jid, "sam3", s)
         out = []
         for rgb, m in zip(rgbs, mattes):
-            found = sam.segment_image(rgb, text=text)
+            found = find_concepts(sam, rgb, text)  # "person, guitar": every match of each
             if not found:
                 self.log(f'[SAM 3.1] no "{text}" found in this image; the matte is kept unchanged', jid)
                 out.append(m)
@@ -402,7 +402,9 @@ class Runner:
         text = (extra.get("text") or "").strip()
         pts, labels = extra.get("points") or [], extra.get("labels") or []
         if text:
-            found = sam.segment_image(frame, text=text)
+            from .video_job import find_concepts
+
+            found = find_concepts(sam, frame, text)  # several concepts: "person, cup"
         elif pts:
             found = sam.segment_image(frame, points=pts, point_labels=labels)[:1]
         else:
