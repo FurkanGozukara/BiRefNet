@@ -685,6 +685,8 @@ def build_ui(qm) -> gr.Blocks:
 
         # ---------------------------------------------------------------- settings plumbing
         FIELDS = list(S.keys())
+        # picture-path settings: an empty path must reach Gradio as None (else it opens the app folder: Errno 13)
+        IMAGE_FIELDS = {"bg_image", "ck_bg_image", "sam_bg_image"}
         COMP = [S[f] for f in FIELDS]
 
         def collect(vals, quick: Optional[str] = None) -> AppSettings:
@@ -697,7 +699,9 @@ def build_ui(qm) -> gr.Blocks:
                 d["background"], d["bg_color"] = background_from_quick(quick, d.get("bg_color") or "#FFFFFF")
                 if quick == "Custom colour":
                     d["bg_color"] = dict(zip(FIELDS, vals)).get("bg_color") or "#FFFFFF"
-            d["bg_image"] = d.get("bg_image") or ""
+            for f in IMAGE_FIELDS:
+                if f in d:
+                    d[f] = d.get(f) or ""
             return AppSettings.from_dict(d)
 
         def settings_updates(s: AppSettings):
@@ -711,7 +715,7 @@ def build_ui(qm) -> gr.Blocks:
                         m = catalog.RMBG3
                     out.append(gr.update(value=m.id, choices=model_choices()))
                     continue
-                elif f == "bg_image" and (not v or not os.path.isfile(str(v))):
+                elif f in IMAGE_FIELDS and (not v or not os.path.isfile(str(v))):
                     v = None  # an empty path would make Gradio open the app folder as an image
                 out.append(gr.update(value=v))
             return out
