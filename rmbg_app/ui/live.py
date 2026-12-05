@@ -26,7 +26,7 @@ def hero() -> gr.HTML:
     <div class="rm-logo">✂</div>
     <div>
       <div class="rm-title">SECourses RMBG Pro<span class="rm-ver">V{VERSION}</span></div>
-      <div class="rm-sub">RMBG-3.0 · RMBG-2.0 · BiRefNet family · INT8 ConvRot · batch, video and queue</div>
+      <div class="rm-sub">RMBG-3.0 · BiRefNet family · video: VRMBG-3.0, SAM 3.1, Matting Anything 2, CorridorKey · INT8 ConvRot · queue</div>
     </div>
   </div>
   <div class="rm-hero-right">
