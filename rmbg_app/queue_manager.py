@@ -243,7 +243,8 @@ class QueueManager:
                     done, tot = evt.get("done_bytes") or 0, evt.get("total_bytes") or 0
                     sp = (evt.get("speed_bps") or 0) / 1e6
                     name = os.path.basename(str(evt.get("file") or ""))
-                    j["msg"] = f"Downloading {name}: {done / 1e9:.2f}/{tot / 1e9:.2f} GB at {sp:.0f} MB/s"
+                    verb = "Verifying (SHA-256)" if evt.get("phase") == "verify" else "Downloading"
+                    j["msg"] = f"{verb} {name}: {done / 1e9:.2f}/{tot / 1e9:.2f} GB at {sp:.0f} MB/s"
                     j["frac"] = (done / tot) if tot else 0.0
                     j["phase"] = "download"
                 elif t == "item":

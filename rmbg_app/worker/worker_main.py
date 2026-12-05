@@ -31,6 +31,10 @@ def _device_info() -> dict:
 def worker_entry(req_q, evt_q, cancel_evt, env: dict):
     os.environ.update({k: str(v) for k, v in (env or {}).items()})
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    import warnings
+
+    # read-only views of decoded images are only read, never written: the notice is noise in the console
+    warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
     busy = {"on": False}
 
     def emit(evt: dict):

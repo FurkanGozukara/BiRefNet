@@ -25,6 +25,26 @@ from PIL import Image
 
 from . import int8_convrot as q8
 
+
+def _quiet_libraries():
+    """Keep the console readable: diffusers / transformers info notices (dtype hints, experimental attention API)
+    are not actionable for app users; errors still print."""
+    try:
+        from diffusers.utils import logging as dl
+
+        dl.set_verbosity_error()
+    except Exception:
+        pass
+    try:
+        from transformers.utils import logging as tl
+
+        tl.set_verbosity_error()
+    except Exception:
+        pass
+
+
+_quiet_libraries()
+
 INSTRUCTION = (
     "Generate a detailed grayscale alpha matte. Map the opaque foreground to white and the "
     "background to black. Produce soft, anti-aliased grayscale gradients at the edges of the "
@@ -212,7 +232,7 @@ class RMBG3Engine:
         t0 = time.time()
         cfg = AutoConfig.from_pretrained(self.paths.text_encoder_config)
         with init_empty_weights(include_buffers=False):
-            model = Qwen3VLForConditionalGeneration._from_config(cfg, torch_dtype=torch.bfloat16)
+            model = Qwen3VLForConditionalGeneration._from_config(cfg, dtype=torch.bfloat16)
         sd = load_file(p)
         quant = self._is_quantized(sd)
         if "lm_head.weight" not in sd:

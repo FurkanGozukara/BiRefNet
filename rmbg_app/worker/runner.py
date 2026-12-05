@@ -122,7 +122,8 @@ class Runner:
                 last["t"] = now
                 done, tot = d.get("done_bytes") or 0, d.get("total_bytes") or 1
                 spd, eta = (d.get("speed_bps") or 0) / 1e6, d.get("eta_s")
-                print(f"[Download] {d.get('file') or ''} {100 * done / tot:5.1f}% of {tot / 1e9:.2f} GB, "
+                what = "verifying" if d.get("phase") == "verify" else "downloading"
+                print(f"[Download] {what} {d.get('file') or ''} {100 * done / tot:5.1f}% of {tot / 1e9:.2f} GB, "
                       f"{spd:.0f} MB/s" + (f", ~{eta:.0f} s left" if eta else ""), flush=True)
 
         try:

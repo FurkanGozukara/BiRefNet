@@ -742,18 +742,24 @@ def build_ui(qm) -> gr.Blocks:
                       show_progress="hidden")
 
         # ---------------------------------------------------------------- results refresh (fired by the poller)
-        def refresh(single_jid, batch_jid, video_jid, cmp_jid, seen, display_images):
+        def refresh(single_jid, batch_jid, video_jid, cmp_jid, seen, display_images, current_model):
             seen = dict(seen or {})
-            outs = [gr.skip()] * 10  # slider, meta, st_single, batch_gallery, batch_info, video_out, video_files, video_info, cmp_gallery, cmp_info
+            # slider, meta, st_single, batch_gallery, batch_info, video_out, video_files, video_info, cmp_gallery,
+            # cmp_info, model_card
+            outs = [gr.skip()] * 11
+            finished = False
 
             def changed(jid):
                 j = qm.get(jid) if jid else None
                 if not j:
                     return None
+                nonlocal finished
                 sig = (len(j.get("items", [])), j["status"])
                 if seen.get(jid) == sig:
                     return None
                 seen[jid] = sig
+                if j["status"] in ("done", "error"):
+                    finished = True  # files may have been downloaded: refresh the model card
                 return j
 
             j = changed(single_jid)
@@ -841,12 +847,17 @@ def build_ui(qm) -> gr.Blocks:
                     outs[9] = f'<div class="rm-result-meta" style="color:#dc2626"><b>Failed:</b> {j["error"]}</div>'
                 elif j["status"] == "done":
                     outs[9] = '<div class="rm-result-meta">✅ Done. Times are warm model times on this GPU.</div>'
+            if finished and current_model:
+                try:
+                    outs[10] = live.model_card_html(current_model)
+                except Exception:
+                    pass
             return (*outs, seen)
 
         live_html.click(refresh, inputs=[st_single_job, st_batch_job, st_video_job, st_compare_job, st_seen,
-                                         S["display_images"]],
+                                         S["display_images"], S["model"]],
                         outputs=[slider, meta, st_single, batch_gallery, batch_info, video_out, video_files, video_info,
-                                 cmp_gallery, cmp_info, st_seen], show_progress="hidden",
+                                 cmp_gallery, cmp_info, model_card, st_seen], show_progress="hidden",
                         concurrency_id="refresh", concurrency_limit=1, trigger_mode="always_last")
 
         # ---------------------------------------------------------------- queue / models / settings
