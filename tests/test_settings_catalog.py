@@ -63,6 +63,11 @@ def test_builtin_presets_load():
     for n in names:
         s = presets.load_preset(n)
         assert s is not None and catalog.resolve(s.model)
+    by = {n[len(presets.BUILTIN_PREFIX):].split(" ", 1)[0]: presets.load_preset(n) for n in names}
+    assert by["07"].video_engine == "frame"  # the V11 BiRefNet Lite 2K video preset keeps its image model
+    assert (by["10"].video_engine, by["11"].video_subject, by["12"].video_engine) == ("vrmbg3", "text", "mam2")
+    assert by["13"].video_engine == "corridorkey" and by["13"].corridorkey_hint == "subject"
+    assert (by["14"].sam_effect, by["15"].sam_effect, by["16"].sam_effect) == ("pixelate", "highlight", "cutout")
 
 
 def test_custom_models_discovered(tmp_path, monkeypatch):

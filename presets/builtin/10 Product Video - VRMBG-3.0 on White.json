@@ -1,0 +1,10 @@
+{
+  "video_engine": "vrmbg3",
+  "video_subject": "all",
+  "video_outputs": [
+    "webm_alpha",
+    "greenscreen_mp4"
+  ],
+  "video_bg_color": "#FFFFFF",
+  "vrmbg3_size": 1024
+}

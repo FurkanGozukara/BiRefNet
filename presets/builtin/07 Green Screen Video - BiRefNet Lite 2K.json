@@ -53,5 +53,7 @@
   "video_bg_color": "#00B140",
   "video_frame_step": 1,
   "offline_mode": false,
-  "attention": "auto"
+  "attention": "auto",
+  "video_engine": "frame",
+  "video_subject": "all"
 }

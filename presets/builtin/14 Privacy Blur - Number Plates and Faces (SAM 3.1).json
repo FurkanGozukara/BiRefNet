@@ -1,0 +1,10 @@
+{
+  "sam_concepts": "license plate, face",
+  "sam_effect": "pixelate",
+  "sam_strength": 18,
+  "sam_exports": [
+    "effect"
+  ],
+  "sam_detect_every": 15,
+  "sam_score": 0.4
+}

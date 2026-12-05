@@ -1,0 +1,11 @@
+{
+  "video_engine": "vrmbg3",
+  "video_subject": "text",
+  "video_subject_text": "person",
+  "video_outputs": [
+    "webm_alpha",
+    "greenscreen_mp4",
+    "mask_mp4"
+  ],
+  "video_bg_color": "#00B140"
+}

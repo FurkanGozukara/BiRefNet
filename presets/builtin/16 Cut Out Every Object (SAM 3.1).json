@@ -1,0 +1,8 @@
+{
+  "sam_effect": "cutout",
+  "sam_exports": [
+    "effect",
+    "cutouts"
+  ],
+  "sam_max_objects": 100
+}

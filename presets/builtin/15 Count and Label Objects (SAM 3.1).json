@@ -1,0 +1,14 @@
+{
+  "sam_effect": "highlight",
+  "sam_hl_items": [
+    "numbers",
+    "labels",
+    "outline"
+  ],
+  "sam_exports": [
+    "effect",
+    "csv",
+    "json"
+  ],
+  "sam_max_objects": 250
+}

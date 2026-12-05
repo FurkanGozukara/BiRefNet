@@ -1,0 +1,9 @@
+{
+  "video_engine": "mam2",
+  "video_subject": "all",
+  "video_outputs": [
+    "webm_alpha",
+    "greenscreen_mp4"
+  ],
+  "video_bg_color": "#1E3A5F"
+}

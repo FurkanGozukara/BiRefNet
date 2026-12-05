@@ -1,0 +1,18 @@
+{
+  "video_engine": "corridorkey",
+  "corridorkey_screen": "auto",
+  "corridorkey_hint": "subject",
+  "ck_subject_text": "person",
+  "ck_hint_preset": "auto",
+  "ck_despill": 1.0,
+  "ck_despeckle": true,
+  "ck_outputs": [
+    "rgba",
+    "comp"
+  ],
+  "ck_video_outputs": [
+    "webm_alpha",
+    "greenscreen_mp4"
+  ],
+  "ck_bg_color": "#1F2937"
+}
