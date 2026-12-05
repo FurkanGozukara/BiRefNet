@@ -1267,20 +1267,20 @@ class SwinTransformer(nn.Module):
         super(SwinTransformer, self).train(mode)
         self._freeze_stages()
 
-def swin_v1_t():
-    model = SwinTransformer(embed_dim=96, depths=[2, 2, 6, 2], num_heads=[3, 6, 12, 24], window_size=7)
+def swin_v1_t(in_channels=3):
+    model = SwinTransformer(embed_dim=96, depths=[2, 2, 6, 2], num_heads=[3, 6, 12, 24], window_size=7, in_channels=in_channels)
     return model
 
-def swin_v1_s():
-    model = SwinTransformer(embed_dim=96, depths=[2, 2, 18, 2], num_heads=[3, 6, 12, 24], window_size=7)
+def swin_v1_s(in_channels=3):
+    model = SwinTransformer(embed_dim=96, depths=[2, 2, 18, 2], num_heads=[3, 6, 12, 24], window_size=7, in_channels=in_channels)
     return model
 
-def swin_v1_b():
-    model = SwinTransformer(embed_dim=128, depths=[2, 2, 18, 2], num_heads=[4, 8, 16, 32], window_size=12)
+def swin_v1_b(in_channels=3):
+    model = SwinTransformer(embed_dim=128, depths=[2, 2, 18, 2], num_heads=[4, 8, 16, 32], window_size=12, in_channels=in_channels)
     return model
 
-def swin_v1_l():
-    model = SwinTransformer(embed_dim=192, depths=[2, 2, 18, 2], num_heads=[6, 12, 24, 48], window_size=12)
+def swin_v1_l(in_channels=3):
+    model = SwinTransformer(embed_dim=192, depths=[2, 2, 18, 2], num_heads=[6, 12, 24, 48], window_size=12, in_channels=in_channels)
     return model
 
 
@@ -2062,11 +2062,15 @@ def patches2image(patches, grid_h=2, grid_w=2, patch_ref=None, transformation='(
     return image
 
 class BiRefNet(nn.Module):
-    def __init__(self, bb_pretrained=False):
+    def __init__(self, bb_pretrained=False, in_channels=3):
         super().__init__()
         self.config = Config()
         self.epoch = 1
-        self.bb = build_backbone(self.config.bb, pretrained=bb_pretrained)
+        # in_channels > 3 (VRMBG-3.0: [RGB_t, RGB_{t-1} * alpha_{t-1}]): the backbone sees every channel, the
+        # decoder's input pyramid only the first 3 (the current RGB frame), as in briaai/VRMBG-3.0 model.py.
+        self.in_channels = int(in_channels)
+        self.bb = build_backbone(self.config.bb, pretrained=bb_pretrained,
+                                 params_settings='' if self.in_channels == 3 else f'in_channels={self.in_channels}')
 
         channels = self.config.lateral_channels_in_collection
 
@@ -2145,7 +2149,7 @@ class BiRefNet(nn.Module):
         if self.config.squeeze_block:
             x4 = self.squeeze_module(x4)
         ########## Decoder ##########
-        features = [x, x1, x2, x3, x4]
+        features = [x if self.in_channels == 3 else x[:, :3], x1, x2, x3, x4]
         if self.training and self.config.out_ref:
             from kornia.filters import laplacian  # training only
             features.append(laplacian(torch.mean(x, dim=1).unsqueeze(1), kernel_size=5))
@@ -2317,12 +2321,15 @@ class SimpleConvs(nn.Module):
 
 
 
-def build_birefnet(backbone: str = "swin_v1_l") -> BiRefNet:
-    """Build an empty BiRefNet with the given backbone (weights are loaded separately)."""
+def build_birefnet(backbone: str = "swin_v1_l", in_channels: int = 3) -> BiRefNet:
+    """Build an empty BiRefNet with the given backbone (weights are loaded separately).
+
+    in_channels=6 builds VRMBG-3.0 (briaai/VRMBG-3.0): Swin patch embedding over 6 channels, decoder input
+    pyramid over the first 3."""
     with _BUILD_LOCK:
         _ACTIVE["bb"] = backbone
         try:
-            model = BiRefNet(bb_pretrained=False)
+            model = BiRefNet(bb_pretrained=False, in_channels=in_channels)
         finally:
             _ACTIVE["bb"] = None
     return model

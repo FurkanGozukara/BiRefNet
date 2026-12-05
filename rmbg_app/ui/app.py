@@ -18,9 +18,12 @@ from PIL import Image
 
 from .. import catalog, presets, vram
 from ..config import OUTPUTS_DIR, TEMP_DIR
-from ..settings import (AppSettings, BACKGROUNDS, OUTPUT_FORMATS, PRECISIONS, RESOLUTION_MODES, RMBG3_RESIDENCY,
-                        VIDEO_OUTPUTS, VRAM_PRESETS)
+from ..settings import (AppSettings, BACKGROUNDS, OUTPUT_FORMATS, PRECISIONS, RESOLUTION_MODES,
+                        RMBG3_RESIDENCY, VIDEO_ENGINES, VIDEO_OUTPUTS, VIDEO_SUBJECTS, VRAM_PRESETS)
+from ..processing import encoding as enc
 from . import live
+from . import keyer, studio
+from . import subject as subj
 from .pickers import folder_field
 
 PREVIEW_DIR = Path(os.environ.get("GRADIO_TEMP_DIR") or (Path(TEMP_DIR) / "gradio")) / "previews"  # no cache copy
@@ -37,6 +40,41 @@ def model_choices():
 PREC_CHOICES = list(PRECISIONS.items())
 RES_CHOICES = list(RMBG3_RESIDENCY.items())
 VID_CHOICES = list(VIDEO_OUTPUTS.items())
+VID_ENGINE_CHOICES = list(VIDEO_ENGINES.items())
+VID_SUBJECT_CHOICES = list(VIDEO_SUBJECTS.items())
+CODEC_CHOICES = [(c.label, k) for k, c in enc.CODECS.items()]
+VRMBG3_SIZES = [("768 (faster, nearly the same)", 768), ("1024 (trained size, recommended)", 1024),
+                ("1280 (expert: may include background objects)", 1280),
+                ("1536 (expert: may include background objects)", 1536)]
+PRESET_CHOICES = [("ultrafast (biggest file)", "ultrafast"), ("superfast", "superfast"), ("veryfast", "veryfast"),
+                  ("faster", "faster"), ("fast", "fast"), ("medium", "medium"), ("slow", "slow"),
+                  ("slower", "slower"), ("veryslow (smallest file)", "veryslow")]
+AUDIO_CHOICES = [(v, k) for k, v in enc.AUDIO_CHOICES.items()]
+AUDIO_BITRATES = ["96k", "128k", "160k", "192k", "256k", "320k"]
+WEBM_SPEED_CHOICES = [("Fast", "fast"), ("Balanced", "balanced"), ("Best (slow)", "best")]
+PRORES_CHOICES = [("ProRes 4444", "4444"), ("ProRes 4444 XQ (highest)", "4444xq")]
+
+
+def pix_choices(codec: str):
+    return [(enc.PIXEL_FORMATS[p], p) for p in enc.CODECS[enc.codec_key(codec)].pix_formats]
+
+
+def quality_info(codec: str) -> str:
+    c = enc.CODECS[enc.codec_key(codec)]
+    kind = "CQ" if codec in enc.NVENC_CPU_FALLBACK else "CRF"
+    return f"{c.encoder} {kind} {c.q_range[0]}-{c.q_range[1]}, default {c.q_default} · lower = better, bigger file"
+
+
+def codec_note_html(codec: str, pix: str = "yuv420p") -> str:
+    key = enc.codec_key(codec)
+    note = f"<b>{enc.CODECS[key].label}</b>: {enc.CODECS[key].note}"
+    if key in enc.NVENC_CPU_FALLBACK:
+        try:
+            note += "<br>" + enc.nvenc_status(key, pix)
+        except Exception as e:  # never break the page on a probe error
+            note += f"<br>⚠ NVENC check failed: {e}"
+    return f'<div class="rm-info">{note}</div>'
+PREVIEW_SECONDS = 3.0
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -208,6 +246,17 @@ def build_ui(qm) -> gr.Blocks:
             rows.append({"id": m.id, "label": m.label, "group": m.group, "best_for": m.best_for,
                          "int8": stat("int8"), "full": stat(full_key, "bf16" if m.family == "rmbg3" else "int8"),
                          "full_key": full_key})
+        for key, label, best in catalog.VIDEO_MODEL_ROWS:
+            def vstat(prec, key=key):
+                fs = catalog.video_model_files(key, prec)
+                return {"ready": bool(fs) and all(is_file_ready(f) for f in fs), "size": sum(f.size for f in fs)}
+
+            if not catalog.video_model_files(key, "fp16"):
+                continue  # not hosted yet
+            has_int8 = bool(catalog.VIDEO_FILES.get(key, {}).get("int8"))
+            rows.append({"id": key, "label": label, "group": "Video", "best_for": best,
+                         "int8": vstat("int8") if has_int8 else vstat("fp16"), "full": vstat("fp16"),
+                         "full_key": "fp16"})
         for m in catalog.custom_models():
             p = catalog.custom_path(m.id)
             rows.append({"id": m.id, "label": m.label, "group": m.group, "custom": True, "path": p,
@@ -217,8 +266,13 @@ def build_ui(qm) -> gr.Blocks:
 
     def rm_model_download(arg):
         mid, prec = (arg or {}).get("id"), (arg or {}).get("precision", "int8")
-        m = catalog.resolve(mid)
         st = presets.load_last_used().to_dict()
+        if mid in catalog.VIDEO_FILES:
+            label = next((r[1] for r in catalog.VIDEO_MODEL_ROWS if r[0] == mid), mid)
+            qm.add("download", st, title=f"Download {label} ({prec.upper()})", models=[mid], precisions=[prec],
+                   model=mid)
+            return {"ok": True}
+        m = catalog.resolve(mid)
         if m.family == "rmbg3":  # the files the app will use with the current VRAM preset (BF16 = max precision)
             st["rmbg3_te_precision"] = "bf16" if prec == "bf16" else vram.rmbg3_text_encoder(
                 st.get("rmbg3_te_precision", "auto"), st.get("vram_preset", "Auto"))
@@ -231,6 +285,12 @@ def build_ui(qm) -> gr.Blocks:
         st_batch_job = gr.State("")
         st_video_job = gr.State("")
         st_compare_job = gr.State("")
+        st_subject_job = gr.State("")
+        st_sam_find_job = gr.State("")
+        st_sam_job = gr.State("")
+        st_ck_prev_job = gr.State("")
+        st_ck_job = gr.State("")
+        st_pick = gr.State({"frame": 0, "points": [], "labels": [], "scale": 1.0, "keep": None})
         st_seen = gr.State({})
 
         live.hero()
@@ -263,6 +323,11 @@ def build_ui(qm) -> gr.Blocks:
                             with gr.Row(visible=s0.resolution_mode == "Custom") as custom_row:
                                 S["custom_width"] = gr.Number(value=s0.custom_width, label="Width", precision=0, step=32)
                                 S["custom_height"] = gr.Number(value=s0.custom_height, label="Height", precision=0, step=32)
+                            S["image_subject_text"] = gr.Textbox(value=s0.image_subject_text,
+                                                                 label="Keep only (optional, SAM 3.1)",
+                                                                 placeholder="e.g. the dog · the woman on the left · "
+                                                                             "red car — empty keeps everything",
+                                                                 info="Removes everything else, even other subjects")
                         with gr.Row():
                             run_btn = gr.Button("✂ Remove Background", variant="primary", elem_classes="rm-go", scale=3)
                             add_btn = gr.Button("➕ Add to Queue", elem_classes="rm-sec", scale=1, min_width=130)
@@ -377,28 +442,139 @@ def build_ui(qm) -> gr.Blocks:
                     with gr.Column(scale=5, min_width=380):
                         with gr.Group(elem_classes="rm-card"):
                             step("1", "Video", "MP4, MOV, MKV, WebM…")
-                            video_in = gr.Video(sources=["upload"], label="Input video", height=320)
-                            video_model = gr.HTML(model_line(s0.model), padding=False)
-                            S["video_outputs"] = gr.CheckboxGroup(VID_CHOICES, value=s0.video_outputs,
-                                                                  label="Outputs")
+                            video_in = gr.Video(sources=["upload"], label="Input video", height=300)
+                            video_meta = gr.HTML('<div class="rm-info">Upload a clip: its length, size and frame rate '
+                                                 'show here.</div>', padding=False)
                             with gr.Row():
+                                video_start = gr.Number(value=0, label="Start (s)", precision=2, minimum=0, step=0.5)
+                                video_end = gr.Number(value=0, label="End (s, 0 = to the end)", precision=2, minimum=0,
+                                                      step=0.5)
+                        with gr.Group(elem_classes="rm-card"):
+                            step("2", "Engine", "how the background is removed")
+                            S["video_engine"] = gr.Radio(VID_ENGINE_CHOICES, value=s0.video_engine, label="Video engine",
+                                                         show_label=False, elem_classes="rm-stack")
+                            engine_card = gr.HTML(live.video_engine_card_html(s0.video_engine, s0.model), padding=False)
+                            with gr.Row(visible=s0.video_engine == "vrmbg3") as row_vrmbg3:
+                                S["vrmbg3_size"] = gr.Dropdown(VRMBG3_SIZES, value=s0.vrmbg3_size if s0.vrmbg3_size in
+                                                               [v for _l, v in VRMBG3_SIZES] else 1024,
+                                                               label="VRMBG-3.0 working size",
+                                                               info="1024 = trained size, best edges and stability")
+                            with gr.Row(visible=s0.video_engine == "frame") as row_frame:
                                 S["temporal_smoothing"] = gr.Slider(0, 0.9, value=s0.temporal_smoothing, step=0.05,
                                                                     label="Flicker reduction",
                                                                     info="Smooths the matte between frames, never on motion")
+                            with gr.Row(visible=s0.video_engine == "mam2") as row_mam2:
+                                S["mam2_max_size"] = gr.Slider(0, 3840, value=s0.mam2_max_size, step=64,
+                                                               label="Edge detail size (long side)",
+                                                               info="0 = from the VRAM preset; larger = finer hair, more VRAM")
+                            with gr.Row(visible=s0.video_engine == "corridorkey") as row_ck:
+                                gr.HTML('<div class="rm-info">CorridorKey uses the screen colour, hint and keyer '
+                                        'settings of the <b>🟩 Green Screen Keyer</b> tab (preview a frame there). '
+                                        'A Subject set below is the hint in Automatic mode, or keeps only that '
+                                        'subject with the other hints.</div>', padding=False)
+                        with gr.Group(elem_classes="rm-card"):
+                            step("3", "Subject", "SAM 3.1 picks and follows what you want to keep")
+                            S["video_subject"] = gr.Radio(VID_SUBJECT_CHOICES, value=s0.video_subject, label="Keep",
+                                                          show_label=False, elem_classes="rm-seg")
+                            S["video_subject_text"] = gr.Textbox(value=s0.video_subject_text, label="What to keep",
+                                                                 placeholder="person · the dog · red car · guitar",
+                                                                 visible=s0.video_subject == "text")
+                            with gr.Group(visible=s0.video_subject != "all") as subject_box:
+                                pick_time = gr.Slider(0, 1, value=0, step=0.04, label="Frame to pick on (s)")
+                                pick_img = gr.Image(label="Click the subject (green) · switch to Background to "
+                                                    "remove a part (red)", type="filepath", interactive=False,
+                                                    height=330, elem_classes="rm-pick")
+                                with gr.Row():
+                                    pick_label = gr.Radio(["✚ Subject", "✖ Background"], value="✚ Subject",
+                                                          show_label=False, elem_classes="rm-seg", scale=2)
+                                    pick_find = gr.Button("🔍 Find subject", elem_classes="rm-small", scale=1, min_width=120)
+                                    pick_clear = gr.Button("✕ Clear clicks", elem_classes="rm-small", scale=1, min_width=110)
+                                pick_keep = gr.CheckboxGroup([], value=[], label="Keep these (numbers on the picture)",
+                                                             visible=False)
+                                pick_info = gr.HTML(padding=False)
+                            S["subject_expand_px"] = gr.Slider(0, 96, value=s0.subject_expand_px, step=2,
+                                                               label="Edge room around the subject (px)",
+                                                               visible=s0.video_subject != "all",
+                                                               info="Lets hair and soft edges reach a little past the "
+                                                                    "tracked shape")
+                        with gr.Group(elem_classes="rm-card"):
+                            step("4", "Output")
+                            S["video_outputs"] = gr.CheckboxGroup(VID_CHOICES, value=s0.video_outputs,
+                                                                  label="Outputs")
+                            with gr.Row():
+                                S["video_bg_color"] = gr.ColorPicker(value=s0.video_bg_color, label="Screen colour")
                                 S["video_frame_step"] = gr.Slider(1, 10, value=s0.video_frame_step, step=1,
-                                                                  label="Process every Nth frame")
-                            S["video_bg_color"] = gr.ColorPicker(value=s0.video_bg_color, label="Screen colour")
-                            gr.HTML('<div class="rm-info">BiRefNet Lite / Lite 2K / Dynamic are the fast choices for video '
-                                    '(RMBG-3.0 takes about 2 s per frame).</div>', padding=False)
+                                                                  label="Every Nth frame")
+                                S["video_scene_reset"] = gr.Checkbox(value=s0.video_scene_reset,
+                                                                     label="Restart at scene cuts")
+                            with gr.Accordion("🎞 Encoding (codec, quality, audio)", open=False):
+                                gr.HTML('<div class="rm-info">The codec settings apply to the colour MP4 outputs (green '
+                                        'screen, on background image, mask). Transparent WebM and ProRes keep their '
+                                        'own options below.</div>', padding=False)
+                                with gr.Row():
+                                    S["video_codec"] = gr.Dropdown(CODEC_CHOICES, value=enc.codec_key(s0.video_codec),
+                                                                   label="Video codec")
+                                    S["video_preset"] = gr.Dropdown(PRESET_CHOICES, value=s0.video_preset,
+                                                                    label="Encoding preset",
+                                                                    info="Slower = smaller file at the same quality")
+                                S["video_quality"] = gr.Slider(0, 63, value=s0.video_quality, step=1,
+                                                               label="Video quality (CRF / NVENC CQ)",
+                                                               info=quality_info(s0.video_codec))
+                                with gr.Row():
+                                    S["video_pix_fmt"] = gr.Dropdown(
+                                        pix_choices(s0.video_codec),
+                                        value=enc.pixel_format_for(s0.video_codec, s0.video_pix_fmt),
+                                        label="Pixel format")
+                                    S["h265_tune"] = gr.Dropdown(enc.H265_TUNES, value=s0.h265_tune, label="H.265 tune",
+                                                                 visible=enc.codec_key(s0.video_codec) == "h265")
+                                    S["av1_film_grain"] = gr.Slider(0, 50, value=s0.av1_film_grain, step=1,
+                                                                    label="AV1 film grain",
+                                                                    info="0 = off; 4-12 keeps a filmic texture",
+                                                                    visible=enc.codec_key(s0.video_codec) == "av1")
+                                codec_note = gr.HTML(f'<div class="rm-info"><b>{enc.CODECS[enc.codec_key(s0.video_codec)].label}'
+                                                     f'</b>: {enc.CODECS[enc.codec_key(s0.video_codec)].note}</div>',
+                                                     padding=False)
+                                with gr.Row():
+                                    S["webm_quality"] = gr.Slider(0, 63, value=s0.webm_quality, step=1,
+                                                                  label="Transparent WebM quality (CRF)",
+                                                                  info="Lower = better; 28 default")
+                                    S["webm_speed"] = gr.Radio(WEBM_SPEED_CHOICES, value=s0.webm_speed,
+                                                               label="WebM encoding speed")
+                                S["prores_profile"] = gr.Radio(PRORES_CHOICES, value=s0.prores_profile,
+                                                               label="ProRes profile")
+                                with gr.Row():
+                                    S["audio_codec"] = gr.Dropdown(AUDIO_CHOICES, value=s0.audio_codec, label="Audio")
+                                    S["audio_bitrate"] = gr.Dropdown(AUDIO_BITRATES, value=s0.audio_bitrate,
+                                                                     label="Audio bitrate (AAC / Opus)",
+                                                                     allow_custom_value=True)
+                                S["video_custom_args"] = gr.Textbox(
+                                    value=s0.video_custom_args, label="Custom FFmpeg video arguments (advanced)",
+                                    placeholder="-c:v libx265 -crf 14 -preset slow -pix_fmt yuv444p10le",
+                                    info="Replaces the codec settings for the green-screen and on-background videos. "
+                                         "Video options only: no file names, -i, -map, -ss, -t or audio options. "
+                                         "ProRes / DNxHD write .mov, FFV1 writes .mkv.")
+                                with gr.Row():
+                                    custom_check = gr.Button("✔ Check arguments", elem_classes="rm-small", scale=1,
+                                                             min_width=140)
+                                    custom_status = gr.HTML(padding=False)
                         with gr.Row():
                             video_run = gr.Button("🎬 Process Video", variant="primary", elem_classes="rm-go", scale=3)
+                            video_preview = gr.Button("⏱ Try 3 s", elem_classes="rm-sec", scale=1, min_width=110)
                             video_add = gr.Button("➕ Add to Queue", elem_classes="rm-sec", scale=1, min_width=130)
                     with gr.Column(scale=6, min_width=420):
                         with gr.Group(elem_classes="rm-card"):
-                            step("2", "Result")
+                            step("5", "Result")
                             video_out = gr.Video(label="Preview", height=420, interactive=False)
                             video_files = gr.File(label="All outputs", file_count="multiple", interactive=False)
                             video_info = gr.HTML(padding=False)
+
+            # ======================================================== SAM 3.1 studio
+            with gr.Tab("🎯 SAM 3.1 Studio", id="studio"):
+                sc = studio.build(S, s0, step)
+
+            # ======================================================== green screen keyer
+            with gr.Tab("🟩 Green Screen Keyer", id="keyer"):
+                kc = keyer.build(S, s0, step)
 
             # ======================================================== compare
             with gr.Tab("⚖ Compare Models", id="compare"):
@@ -585,8 +761,9 @@ def build_ui(qm) -> gr.Blocks:
         url_btn.click(load_url, inputs=[url], outputs=[inp])
         url.submit(load_url, inputs=[url], outputs=[inp])
 
-        S["model"].change(lambda m: (live.model_card_html(m), model_line(m), model_line(m)), inputs=[S["model"]],
-                          outputs=[model_card, batch_model, video_model], show_progress="hidden", queue=False)
+        S["model"].change(lambda m, e, sj: (live.model_card_html(m), model_line(m), live.video_engine_card_html(e, m, sj)),
+                          inputs=[S["model"], S["video_engine"], S["video_subject"]],
+                          outputs=[model_card, batch_model, engine_card], show_progress="hidden", queue=False)
         S["resolution_mode"].change(lambda r: gr.update(visible=r == "Custom"), inputs=[S["resolution_mode"]],
                                     outputs=[custom_row], show_progress="hidden", queue=False)
 
@@ -675,6 +852,9 @@ def build_ui(qm) -> gr.Blocks:
             return gr.update(value=list(res.values()), visible=True)
 
         save_btn.click(save_version, inputs=pv_inputs + COMP, outputs=[files_out])
+        # a new result replaces the picture: the "Saved files" list of the previous one goes away with it
+        st_single.change(lambda _s: gr.update(value=None, visible=False), inputs=[st_single], outputs=[files_out],
+                         show_progress="hidden", queue=False)
         open_btn.click(lambda d: open_folder(d), inputs=[S["output_dir"]], outputs=None)
 
         # ---------------------------------------------------------------- batch
@@ -714,24 +894,203 @@ def build_ui(qm) -> gr.Blocks:
         batch_open.click(open_batch, inputs=[st_batch_job, S["batch_output"], S["batch_input"]], outputs=None)
 
         # ---------------------------------------------------------------- video
-        def submit_video(front: bool, vid, quick, *vals):
+        EMPTY_PICK = {"frame": 0, "points": [], "labels": [], "scale": 1.0, "keep": None}
+
+        def _vinfo(vid):
+            return subj.video_info(vid, os.path.getmtime(vid))
+
+        def video_loaded(vid, subject):
+            if not vid:
+                return ('<div class="rm-info">Upload a clip: its length, size and frame rate show here.</div>',
+                        gr.update(maximum=1, value=0), gr.update(value=0), gr.update(value=0), None, dict(EMPTY_PICK),
+                        gr.update(choices=[], value=[], visible=False), "")
+            try:
+                info = _vinfo(vid)
+            except Exception as exc:
+                raise gr.Error(f"Could not read the video: {exc}")
+            dur = float(info.get("duration") or 0)
+            meta_html = (f'<div class="rm-result-meta"><span>⏱ <b>{dur:.1f} s</b></span><span><b>{info["width"]}×'
+                         f'{info["height"]}</b></span><span><b>{float(info.get("fps") or 0):.2f}</b> fps</span>'
+                         f'<span><b>{info.get("frames", 0)}</b> frames</span>'
+                         f'<span>audio <b>{"yes" if info.get("has_audio") else "no"}</b></span></div>')
+            pick = dict(EMPTY_PICK)
+            img = None
+            if subject != "all":
+                img, pick = _pick_frame(vid, 0.0, pick)
+            return (meta_html, gr.update(maximum=max(0.04, round(dur, 2)), value=0), gr.update(value=0),
+                    gr.update(value=0), img, pick, gr.update(choices=[], value=[], visible=False), "")
+
+        def _pick_frame(vid, t, pick):
+            info = _vinfo(vid)
+            idx = subj.frame_index(info, t)
+            frame, scale = subj.display_frame(vid, idx)
+            pick = {"frame": idx, "points": [], "labels": [], "scale": scale, "keep": None}
+            return subj.save_pick(Image.fromarray(frame), "frame"), pick
+
+        video_in.change(video_loaded, inputs=[video_in, S["video_subject"]],
+                        outputs=[video_meta, pick_time, video_start, video_end, pick_img, st_pick, pick_keep, pick_info],
+                        show_progress="hidden")
+
+        def pick_time_changed(vid, t):
+            if not vid:
+                return gr.skip(), gr.skip(), gr.skip(), gr.skip()
+            img, pick = _pick_frame(vid, t, {})
+            return img, pick, gr.update(choices=[], value=[], visible=False), ""
+
+        pick_time.release(pick_time_changed, inputs=[video_in, pick_time],
+                          outputs=[pick_img, st_pick, pick_keep, pick_info], show_progress="hidden",
+                          trigger_mode="always_last")
+
+        def engine_changed(e, m, sj):
+            return (live.video_engine_card_html(e, m, sj), gr.update(visible=e == "vrmbg3"),
+                    gr.update(visible=e == "frame"), gr.update(visible=e == "mam2"),
+                    gr.update(visible=e == "corridorkey"))
+
+        S["video_engine"].change(engine_changed, inputs=[S["video_engine"], S["model"], S["video_subject"]],
+                                 outputs=[engine_card, row_vrmbg3, row_frame, row_mam2, row_ck],
+                                 show_progress="hidden", queue=False)
+
+        def codec_changed(codec, pix):
+            key = enc.codec_key(codec)
+            p = enc.pixel_format_for(key, pix)
+            return (gr.update(choices=pix_choices(key), value=p), gr.update(visible=key == "h265"),
+                    gr.update(visible=key == "av1"), gr.update(info=quality_info(key)), codec_note_html(key, p))
+
+        S["video_codec"].change(codec_changed, inputs=[S["video_codec"], S["video_pix_fmt"]],
+                                outputs=[S["video_pix_fmt"], S["h265_tune"], S["av1_film_grain"], S["video_quality"],
+                                         codec_note], show_progress="minimal")
+        # a codec picked by hand starts at its own default quality (a preset keeps its saved value)
+        S["video_codec"].input(lambda c: enc.CODECS[enc.codec_key(c)].q_default, inputs=[S["video_codec"]],
+                               outputs=[S["video_quality"]], show_progress="hidden", queue=False)
+
+        def check_custom(text, codec):
+            args, suffix, err = enc.parse_custom_args(text, codec)
+            if err:
+                return f'<div class="rm-info">⚠ {err}</div>'
+            if not args:
+                return '<div class="rm-info">Empty: the codec settings above are used.</div>'
+            err = enc.check_custom_args(args, suffix)
+            if err:
+                return f'<div class="rm-info">⚠ FFmpeg refused these arguments: {err}</div>'
+            return (f'<div class="rm-info">✅ FFmpeg accepts them; the videos are written as <b>{suffix}</b> '
+                    f'(<code>{" ".join(args)}</code>).</div>')
+
+        custom_check.click(check_custom, inputs=[S["video_custom_args"], S["video_codec"]], outputs=[custom_status],
+                           show_progress="minimal")
+
+        def subject_changed(sj, vid, e, m, pick):
+            img = gr.skip()
+            if sj != "all" and vid and not (pick or {}).get("points"):
+                try:
+                    img, pick = _pick_frame(vid, 0.0, pick)
+                except Exception:
+                    pass
+            return (gr.update(visible=sj == "text"), gr.update(visible=sj != "all"), gr.update(visible=sj != "all"),
+                    live.video_engine_card_html(e, m, sj), img, pick)
+
+        S["video_subject"].change(subject_changed, inputs=[S["video_subject"], video_in, S["video_engine"], S["model"],
+                                                           st_pick],
+                                  outputs=[S["video_subject_text"], subject_box, S["subject_expand_px"], engine_card,
+                                           pick_img, st_pick], show_progress="hidden")
+
+        def _redraw(vid, pick):
+            frame, _scale = subj.display_frame(vid, pick["frame"])
+            img = subj.draw_points(frame, pick["points"], pick["labels"], to_display=1.0 / pick["scale"])
+            return subj.save_pick(img, "clicks")
+
+        def pick_clicked(vid, pick, lab, evt: gr.SelectData):
+            if not vid or not pick:
+                return gr.skip(), gr.skip()
+            x, y = evt.index[0], evt.index[1]
+            pick = dict(pick)
+            pick["points"] = list(pick["points"]) + [[round(x * pick["scale"], 1), round(y * pick["scale"], 1)]]
+            pick["labels"] = list(pick["labels"]) + [1 if lab.startswith("✚") else 0]
+            pick["keep"] = None
+            return _redraw(vid, pick), pick
+
+        pick_img.select(pick_clicked, inputs=[video_in, st_pick, pick_label], outputs=[pick_img, st_pick],
+                        show_progress="hidden", trigger_mode="multiple", concurrency_id="video_click",
+                        concurrency_limit=1)
+
+        def pick_cleared(vid, pick):
+            if not vid:
+                return gr.skip(), dict(EMPTY_PICK), gr.update(choices=[], value=[], visible=False), ""
+            pick = dict(pick or EMPTY_PICK, points=[], labels=[], keep=None)
+            return _redraw(vid, pick), pick, gr.update(choices=[], value=[], visible=False), ""
+
+        pick_clear.click(pick_cleared, inputs=[video_in, st_pick], outputs=[pick_img, st_pick, pick_keep, pick_info],
+                         show_progress="hidden")
+
+        def find_subject(vid, sj, text, pick, quick, *vals):
+            if not vid:
+                raise gr.Error("Upload a video first.")
+            if sj == "text" and not (text or "").strip():
+                raise gr.Error("Type what to keep, for example: person, the dog, red car.")
+            if sj == "clicks" and not (pick or {}).get("points"):
+                raise gr.Error("Click the subject on the picture first.")
+            s = collect(vals, quick)
+            pick = pick or dict(EMPTY_PICK)
+            jid = qm.add("subject", s.to_dict(), title=f"Find subject: {Path(vid).name}", inputs=[vid], front=True,
+                         model="sam3", extra={"frame_index": pick["frame"], "text": (text or "").strip() if sj == "text" else "",
+                                              "points": pick["points"] if sj == "clicks" else [],
+                                              "labels": pick["labels"] if sj == "clicks" else []})
+            return jid, '<div class="rm-info">🔍 Finding the subject with SAM 3.1… (the first time it loads the model)</div>'
+
+        pick_find.click(find_subject, inputs=[video_in, S["video_subject"], S["video_subject_text"], st_pick, bg_quick,
+                                              *COMP],
+                        outputs=[st_subject_job, pick_info], show_progress="hidden")
+
+        def keep_changed(keep, pick):
+            pick = dict(pick or EMPTY_PICK)
+            pick["keep"] = [int(k) for k in (keep or [])]
+            return pick
+
+        pick_keep.change(keep_changed, inputs=[pick_keep, st_pick], outputs=[st_pick], show_progress="hidden",
+                         queue=False)
+
+        def submit_video(front: bool, preview: bool, vid, t0, t1, pick, quick, *vals):
             if not vid:
                 raise gr.Error("Upload a video first.")
             s = collect(vals, quick)
             if not s.video_outputs:
                 raise gr.Error("Pick at least one output format.")
+            if s.video_subject == "text" and not s.video_subject_text.strip():
+                raise gr.Error("Type what to keep (Subject step), or choose Everything in front.")
+            pick = pick or dict(EMPTY_PICK)
+            if s.video_subject == "clicks" and not pick.get("points"):
+                raise gr.Error("Click the subject on the picture in the Subject step first.")
+            t0, t1 = float(t0 or 0), float(t1 or 0)
+            if t1 and t1 <= t0:
+                raise gr.Error("The end time must be after the start time (0 = to the end).")
+            _a, _s, err = enc.parse_custom_args(s.video_custom_args, s.video_codec)
+            if err:
+                raise gr.Error(f"Custom FFmpeg video arguments (Encoding): {err}")
+            if preview:
+                t1 = t0 + PREVIEW_SECONDS if not t1 else min(t1, t0 + PREVIEW_SECONDS)
             presets.save_last_used(s)
-            m = catalog.resolve(s.model)
-            jid = qm.add("video", s.to_dict(), title=f"Video · {m.label}: {Path(vid).name}", inputs=[vid], front=front,
-                         model=m.id)
+            e = catalog.VIDEO_ENGINES.get(s.video_engine) or catalog.VIDEO_ENGINES["vrmbg3"]
+            what = catalog.resolve(s.model).label if e.id == "frame" else e.label
+            extra = {"start_s": t0, "end_s": t1, "preview": preview,
+                     "subject": {"mode": s.video_subject, "text": s.video_subject_text.strip(),
+                                 "frame_index": pick.get("frame", 0), "points": pick.get("points") or [],
+                                 "labels": pick.get("labels") or [], "keep": pick.get("keep")}}
+            title = f"{'Try 3 s' if preview else 'Video'} · {what}: {Path(vid).name}"
+            jid = qm.add("video", s.to_dict(), title=title, inputs=[vid], front=front,
+                         model=s.model if e.id == "frame" else e.id, extra=extra)
             if not front:
                 gr.Info("Video added to the queue")
             return jid, '<div class="rm-result-meta"><b>⏳ Video queued</b> — progress shows in the bar above.</div>'
 
-        video_run.click(lambda *a: submit_video(True, *a), inputs=[video_in, bg_quick, *COMP],
+        VID_INPUTS = [video_in, video_start, video_end, st_pick, bg_quick, *COMP]
+        video_run.click(lambda *a: submit_video(True, False, *a), inputs=VID_INPUTS,
                         outputs=[st_video_job, video_info], show_progress="hidden")
-        video_add.click(lambda *a: submit_video(False, *a), inputs=[video_in, bg_quick, *COMP],
+        video_preview.click(lambda *a: submit_video(True, True, *a), inputs=VID_INPUTS,
+                            outputs=[st_video_job, video_info], show_progress="hidden")
+        video_add.click(lambda *a: submit_video(False, False, *a), inputs=VID_INPUTS,
                         outputs=[st_video_job, video_info], show_progress="hidden")
+
+        studio.wire(sc, S, qm, collect, COMP, st_sam_find_job, st_sam_job, _vinfo)
+        keyer.wire(kc, S, qm, collect, COMP, st_ck_prev_job, st_ck_job, _vinfo)
 
         # ---------------------------------------------------------------- compare
         def submit_compare(img, models_sel, quick, *vals):
@@ -761,11 +1120,13 @@ def build_ui(qm) -> gr.Blocks:
                            queue=False)
 
         # ---------------------------------------------------------------- results refresh (fired by the poller)
-        def refresh(single_jid, batch_jid, video_jid, cmp_jid, seen, display_images, current_model):
+        def refresh(single_jid, batch_jid, video_jid, cmp_jid, subject_jid, sam_find_jid, sam_jid, ck_prev_jid, ck_jid,
+                    seen, display_images, current_model):
             seen = dict(seen or {})
             # slider, meta, st_single, batch_gallery, batch_info, video_out, video_files, video_info, cmp_gallery,
-            # cmp_info, model_card
-            outs = [gr.skip()] * 11
+            # cmp_info, model_card, pick_img, pick_keep, pick_info, studio: pick, keep, info, out_img, out_vid, files,
+            # result, keyer: out_img, out_vid, files, result (the preview fills out_img and result)
+            outs = [gr.skip()] * 25
             finished = False
 
             def changed(jid):
@@ -866,6 +1227,40 @@ def build_ui(qm) -> gr.Blocks:
                     outs[9] = f'<div class="rm-result-meta" style="color:#dc2626"><b>Failed:</b> {j["error"]}</div>'
                 elif j["status"] == "done":
                     outs[9] = '<div class="rm-result-meta">✅ Done. Times are warm model times on this GPU.</div>'
+            j = changed(subject_jid)
+            if j:
+                if j["status"] == "error":
+                    outs[13] = f'<div class="rm-info" style="color:#dc2626"><b>Failed:</b> {j["error"]}</div>'
+                elif j["status"] == "cancelled":
+                    outs[13] = '<div class="rm-info">Cancelled.</div>'
+                elif j.get("items"):
+                    it = j["items"][-1]
+                    ov = (it.get("outputs") or {}).get("overlay")
+                    cands = it.get("candidates") or []
+                    if ov and os.path.exists(ov):
+                        outs[11] = ov
+                    ids = [str(c["obj_id"]) for c in cands]
+                    if len(ids) > 1:
+                        outs[12] = gr.update(choices=[(f'{c["obj_id"]} · {100 * c.get("score", 0):.0f} %', str(c["obj_id"]))
+                                                      for c in cands], value=ids, visible=True)
+                    else:
+                        outs[12] = gr.update(choices=[], value=[], visible=False)
+                    outs[13] = ('<div class="rm-info">✅ Found <b>{}</b> · untick numbers you do not want. Then '
+                                'process the video.</div>'.format(f"{len(ids)} matches" if len(ids) != 1 else "the subject")
+                                if ids else '<div class="rm-info" style="color:#dc2626">Nothing found on this frame: '
+                                'try another word, another frame or clicks.</div>')
+            j = changed(sam_find_jid)
+            if j:
+                outs[14:17] = studio.refresh_find(j)
+            j = changed(sam_jid)
+            if j:
+                outs[17:21] = studio.refresh_run(j)
+            j = changed(ck_prev_jid)
+            if j:
+                outs[21], outs[24] = keyer.refresh_preview(j)
+            j = changed(ck_jid)
+            if j:
+                outs[21:25] = keyer.refresh_run(j)
             if finished and current_model:
                 try:
                     outs[10] = live.model_card_html(current_model)
@@ -873,11 +1268,15 @@ def build_ui(qm) -> gr.Blocks:
                     pass
             return (*outs, seen)
 
-        live_html.click(refresh, inputs=[st_single_job, st_batch_job, st_video_job, st_compare_job, st_seen,
+        live_html.click(refresh, inputs=[st_single_job, st_batch_job, st_video_job, st_compare_job, st_subject_job,
+                                         st_sam_find_job, st_sam_job, st_ck_prev_job, st_ck_job, st_seen,
                                          S["display_images"], S["model"]],
                         outputs=[slider, meta, st_single, batch_gallery, batch_info, video_out, video_files, video_info,
-                                 cmp_gallery, cmp_info, model_card, st_seen], show_progress="hidden",
-                        concurrency_id="refresh", concurrency_limit=1, trigger_mode="always_last")
+                                 cmp_gallery, cmp_info, model_card, pick_img, pick_keep, pick_info, sc.pick, sc.keep,
+                                 sc.info, sc.out_img, sc.out_vid, sc.files, sc.result, kc.out_img, kc.out_vid,
+                                 kc.files, kc.result, st_seen],
+                        show_progress="hidden", concurrency_id="refresh", concurrency_limit=1,
+                        trigger_mode="always_last")
 
         # ---------------------------------------------------------------- queue / models / settings
         clear_btn.click(lambda: qm.clear_finished(), outputs=None, queue=False)
@@ -989,9 +1388,34 @@ GUIDE_MD = """
 - Jobs run in a separate GPU worker: **Cancel** stops after the current step, **Force stop** frees all VRAM at once.
 - Everything you start goes through the **Queue**: add as many jobs as you like; they survive an app restart.
 
-## Batch and video
+## Batch
 - Batch processes uploaded files or a whole folder tree (mirrored output folders, skip already processed).
-- Video writes transparent WebM, ProRes 4444 (alpha), green-screen MP4, mask MP4, cutout on an image, or PNG frames, with the original audio.
+
+## Video
+1. **Upload a clip**, optionally set a **start and end time**, and press **Try 3 s** to check the result on a short piece first.
+2. **Pick the engine:**
+   - **VRMBG-3.0**: Bria's video model. It looks at the previous frame and its matte, so edges stay steady without any clicks. The default.
+   - **Image model, frame by frame**: any image model of the first tab on every frame (anime, glass, matting…), with flicker reduction.
+   - **Matting Anything 2**: you pick the subject and it follows it with the finest soft edges: hair, fur, motion blur, any object.
+   - **CorridorKey**: for green-screen and blue-screen footage. It keys the screen with soft edges and gives the subject its true colours back, without green spill.
+3. **Pick the subject (optional):** *Everything in front*, or let **SAM 3.1** follow what you describe (*person*, *the dog*, *red car*) or what you click on a frame (green = keep, red = remove). **Find subject** shows what it found, numbered; untick what you do not want.
+4. Outputs: transparent WebM, ProRes 4444 (alpha), green-screen MP4, mask MP4, cutout on an image, or PNG frames, all with the original audio. Temporal memory restarts by itself at scene cuts.
+5. **Encoding** (Output step): the codec of the green-screen, on-image and mask videos (H.264, H.265 with 10-bit, AV1, or the same on an NVIDIA GPU with NVENC, which falls back to the CPU codec by itself when the card or driver cannot), the quality (CRF / CQ, lower = better), preset, pixel format, H.265 tune and AV1 film grain; the transparent WebM quality and speed; ProRes 4444 or 4444 XQ; the audio (automatic, copy the original, AAC, Opus or none, with bitrate). Advanced users can type their own FFmpeg video arguments and test them with **Check arguments**.
+
+## SAM 3.1 Studio
+Find, follow and use any objects in a picture, a folder of pictures or a video, not only for background removal.
+1. **What to find:** type **concepts** separated by commas (*person, dog, red car, helmet, license plate*): each one is its own class and every match is found. Or **click** an object (*Include* / *Exclude* parts of it), draw a **Box** around it (two clicks), and press **Next object** to add more objects. An **Example box** around one object finds every object that looks like it (with the concepts, or alone).
+2. **Find** shows everything numbered with its concept and confidence; untick the numbers you do not want. In a video, the objects are followed through the whole clip; *Detection settings → look for new objects every N frames* also adds matching objects that appear later.
+3. **Effect:** highlight with colours, numbers, names, scores, boxes and outlines; cut the objects out or cut them away (transparent); black & white mask; **blur or pixelate them** (faces, license plates, people: privacy); blur the background (portrait look); colour splash; spotlight; solid silhouettes; a new background colour or picture. *Grow / shrink* and *Soft edges* shape every mask. *Edges: Matting Anything 2* turns every object into a soft matte (hair, fur, motion blur) in pictures and videos; in a video it follows the objects found on the picked frame.
+4. **Save:** the effect picture or video, a mask of each object (PNG, or an MP4 per object in a video), cut-outs of each object, a 16-bit object ID map, JSON with boxes, scores and areas per frame, **COCO** and **YOLO** segmentation labels (a folder of pictures becomes one labelled dataset) and a CSV with the object count per frame. Videos use the Video tab's encoding settings and keep the audio.
+
+## Green Screen Keyer
+CorridorKey for green-screen and blue-screen footage: a picture, a folder of pictures or a video. The Video tab's CorridorKey engine uses the same settings.
+1. **Screen and hint:** the screen colour (or *Detect automatically*) and where the rough matte comes from: a **colour key** (raise *tolerance* for uneven lighting), **SAM 3.1** (type what to keep: *person, guitar*), the **AI matte** of the model on the first tab, or **your own matte**: a picture (also a garbage matte used on every frame), a video with one matte per frame, or a folder with one matte per picture (same file names). White = keep.
+2. **Hint shaping:** *Soft* uses the matte as it is (best for AI mattes); *Coarse* erodes and blurs it (best for hard masks and glass); *Shrink*, *Grow* and *Blur* fine-tune it.
+3. **Keyer:** working size (2048 = trained size), how much screen spill to remove from hair and edges, the edge refiner strength, speck removal, and *Keep source texture* (original pixels inside the subject, clean keyed colour on the edges).
+4. **Preview frame** keys one picture or video frame and shows source, hint, alpha and result side by side: tune, preview again, then press **Key**.
+5. **Save:** cut-out PNG, premultiplied PNG, 16-bit alpha, the foreground colour, a composite on your colour or picture, and the hint; videos: transparent WebM, ProRes 4444, MP4 on a colour or picture, alpha matte MP4 and PNG sequences, with the Video tab's encoding settings and audio.
 
 ## Your own models
 - Put your own BiRefNet checkpoints (`.safetensors`, `.pth`, `.pt`, `.bin`, for example a fine-tune) in `pretrained_models/custom`, then click **Models → Rescan custom models**.

@@ -166,6 +166,16 @@ button.rm-small { font-weight: 650 !important; border-radius: 10px !important; }
 .rm-seg label:has(input:checked) { border-color: var(--rm-accent) !important; background: var(--rm-soft-2) !important;
   color: var(--body-text-color) !important; }
 .rm-seg input[type=radio] { display: none; }
+/* stacked option cards (video engine) */
+.rm-stack .wrap { display: grid !important; grid-template-columns: 1fr 1fr; gap: 6px !important; }
+.rm-stack label { margin: 0 !important; border-radius: 10px !important; font-weight: 650 !important; padding: 9px 12px !important;
+  border: 1.5px solid var(--rm-border) !important; cursor: pointer; line-height: 1.25; }
+.rm-stack label:has(input:checked) { border-color: var(--rm-accent) !important; background: var(--rm-soft-2) !important;
+  color: var(--body-text-color) !important; }
+.rm-stack input[type=radio] { display: none; }
+@media (max-width: 720px) { .rm-stack .wrap { grid-template-columns: 1fr; } }
+/* subject picker: a click places a point */
+.rm-pick img { cursor: crosshair !important; }
 
 .rm-info { font-size: .88rem; color: var(--rm-muted); }
 .rm-info b { color: var(--rm-text); }

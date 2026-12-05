@@ -20,7 +20,8 @@ from .worker.client import WorkerClient
 STATE_FILE = Path(STATE_DIR) / "queue.json"
 FINISHED = ("done", "cancelled", "error", "interrupted")
 KIND_LABEL = {"images": "Images", "folder": "Folder", "video": "Video", "compare": "Compare", "download": "Download",
-              "unload": "Unload"}
+              "unload": "Unload", "subject": "Subject",
+              "sam_find": "SAM find", "sam_run": "SAM 3.1", "ck_preview": "Keyer preview", "ck_run": "Keyer"}
 
 
 class QueueManager:
@@ -75,13 +76,16 @@ class QueueManager:
     # ------------------------------------------------------------------ API
     def add(self, kind: str, settings: dict, title: str = "", inputs: Optional[List[str]] = None,
             input_dir: str = "", output_dir: str = "", models: Optional[List[str]] = None,
-            precisions: Optional[List[str]] = None, front: bool = False, model: str = "") -> str:
+            precisions: Optional[List[str]] = None, front: bool = False, model: str = "",
+            extra: Optional[dict] = None) -> str:
+        """``extra``: job-only data that is not a setting (video trim range, subject clicks, preview flags)."""
         jid = time.strftime("%m%d_%H%M%S_") + uuid.uuid4().hex[:5]
         job = {"id": jid, "kind": kind, "title": title or KIND_LABEL.get(kind, kind), "status": "queued",
                "created": time.time(), "started": None, "finished": None, "frac": 0.0, "msg": "Waiting",
                "eta": None, "total": len(inputs or []), "done": 0, "items": [], "error": "", "summary": {},
                "settings": settings, "inputs": list(inputs or []), "input_dir": input_dir, "output_dir": output_dir,
-               "models": list(models or []), "precisions": precisions, "model": model or settings.get("model", "")}
+               "models": list(models or []), "precisions": precisions, "model": model or settings.get("model", ""),
+               "extra": dict(extra or {})}
         with self.lock:
             self.jobs[jid] = job
             if front:
@@ -194,8 +198,8 @@ class QueueManager:
             if not self.worker.alive():
                 self.worker_state = "starting"
             self._changed()
-            job = {k: nxt[k] for k in ("id", "kind", "settings", "inputs", "input_dir", "output_dir", "models",
-                                       "precisions", "model")}
+            job = {k: nxt.get(k) for k in ("id", "kind", "settings", "inputs", "input_dir", "output_dir", "models",
+                                           "precisions", "model", "extra")}
         self.worker.submit(job)
 
     def _on_event(self, evt: dict):
@@ -249,7 +253,8 @@ class QueueManager:
                     j["phase"] = "download"
                 elif t == "item":
                     item = {k: evt.get(k) for k in ("index", "total", "input", "outputs", "matte", "seconds", "model",
-                                                    "label", "precision")}
+                                                    "label", "precision", "candidates", "found", "exports", "screen",
+                                                    "coverage")}
                     j.setdefault("items", []).append(item)
                     j["items"] = j["items"][-500:]
                     j["done"] = evt.get("index", j.get("done", 0))

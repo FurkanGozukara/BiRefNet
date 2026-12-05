@@ -142,6 +142,128 @@ RMBG3_WEIGHTS = {
 }
 
 
+# ---------------------------------------------------------------- video engines and the subject tracker (V12)
+@dataclass(frozen=True)
+class VideoEngineInfo:
+    id: str
+    label: str
+    icon: str
+    blurb: str
+    best_for: str
+    badges: Tuple[str, ...] = ()
+    subject_note: str = ""                   # what the engine needs from the Subject step
+    min_vram_gb: float = 2.0
+
+
+VIDEO_ENGINES: Dict[str, VideoEngineInfo] = {
+    "vrmbg3": VideoEngineInfo(
+        "vrmbg3", "VRMBG-3.0 (Bria video model)", "🎞",
+        "Bria's video background remover: it sees the previous frame and its matte, so edges stay steady from frame "
+        "to frame without any clicks.",
+        "People, animals and products in everyday footage; long clips.",
+        badges=("Automatic", "Steady edges", "Fast"), subject_note="optional (keeps only the subject you pick)",
+        min_vram_gb=4.0),
+    "frame": VideoEngineInfo(
+        "frame", "Image model, frame by frame", "🖼",
+        "Runs the image model of the first tab on every frame, with optional flicker reduction.",
+        "Using a special image model (anime, glass, matting) on video.",
+        badges=("Any image model",), subject_note="optional", min_vram_gb=2.0),
+    "mam2": VideoEngineInfo(
+        "mam2", "Matting Anything 2", "🪄",
+        "Promptable video matting: you pick the subject (text or clicks) and it follows it with fine, soft edges "
+        "(hair, fur, motion blur).",
+        "One chosen person, pet, car or product among others; the finest edges.",
+        badges=("Pick a subject", "Finest edges", "Any object"),
+        subject_note="pick it (text or clicks); automatic picks the main subject", min_vram_gb=6.0),
+    "corridorkey": VideoEngineInfo(
+        "corridorkey", "CorridorKey (green / blue screen keyer)", "🟩",
+        "Corridor Digital's neural keyer for green and blue screen footage: clean soft edges and the subject's true "
+        "colours with the screen's spill removed.",
+        "Studio green-screen and blue-screen shots, VFX plates.",
+        badges=("Green screen", "Blue screen", "Spill removal"), subject_note="optional (guides the keyer)",
+        min_vram_gb=8.0),
+}
+
+# Hosted files per engine and precision (relative to RMBG_BiRefNet/ on the hub, pinned in model_manifest.json).
+# Filled from the model reports; an engine whose files are not hosted yet has an empty list.
+VIDEO_FILES: Dict[str, Dict[str, List[str]]] = {
+    "vrmbg3": {"int8": ["vrmbg3/vrmbg3_int8_convrot.safetensors"], "fp16": ["vrmbg3/vrmbg3_fp16.safetensors"]},
+    "sam3": {"int8": ["sam3/sam3.1_multiplex_int8_convrot.safetensors", "sam3/tokenizer.json"],
+             "fp16": ["sam3/sam3.1_multiplex_fp16.safetensors", "sam3/tokenizer.json"]},
+    "mam2": {"int8": [], "fp16": ["mam2/mam2_main_bf16.safetensors", "mam2/mam2_matter_bf16.safetensors"]},
+    "corridorkey_green": {"int8": [], "fp16": ["corridorkey/corridorkey_green_fp16.safetensors"]},
+    "corridorkey_blue": {"int8": [], "fp16": ["corridorkey/corridorkey_blue_fp16.safetensors"]},
+}
+
+
+# Rows of the Models tab and the downloader menu: (key in VIDEO_FILES, label, best for)
+VIDEO_MODEL_ROWS: List[Tuple[str, str, str]] = [
+    ("vrmbg3", "VRMBG-3.0 (Bria video model)", "Automatic video background removal with steady edges."),
+    ("sam3", "SAM 3.1 (subject picker)", "Finds and follows the subject you describe or click, in video and images."),
+    ("mam2", "Matting Anything 2", "Video matting of the subject you pick, finest soft edges."),
+    ("corridorkey_green", "CorridorKey green screen", "Keys green-screen footage with spill removal."),
+    ("corridorkey_blue", "CorridorKey blue screen", "Keys blue-screen footage with spill removal."),
+]
+
+
+# Precision the half-precision file slot ("fp16" in VIDEO_FILES) runs at: SAM 3.1 FP16 is 10x closer to FP32
+# than BF16 (dev_work/sam3/REPORT.md); Matting Anything 2 ships BF16 (its trained dtype).
+VIDEO_HALF: Dict[str, str] = {"vrmbg3": "fp16", "sam3": "fp16", "mam2": "bf16", "corridorkey_green": "fp16",
+                              "corridorkey_blue": "fp16"}
+VIDEO_LABEL: Dict[str, str] = {k: label for k, label, _b in VIDEO_MODEL_ROWS}
+
+
+def video_paths(key: str, precision: str) -> Dict[str, str]:
+    """Local paths of one video model's files by the role its engine's load() expects."""
+    out: Dict[str, str] = {}
+    for rel in _video_rel(key, precision):
+        name = rel.rsplit("/", 1)[-1].lower()
+        dest = local_path(rel)
+        if key == "mam2":
+            role = "matter" if "matter" in name else "main"
+        elif key == "sam3":
+            role = "tokenizer" if name.endswith(".json") else "int8" if "int8" in name else "model"
+        else:
+            role = "weights"
+        out[role] = dest
+    return out
+
+
+def video_model_files(key: str, precision: str) -> List[FileSpec]:
+    """Files of one video model (a VIDEO_FILES key) at a precision (int8 falls back to fp16 when not hosted)."""
+    return [_spec(r) for r in _video_rel(key, precision)]
+
+
+def _video_rel(key: str, precision: str) -> List[str]:
+    table = VIDEO_FILES.get(key, {})
+    p = "int8" if precision == "int8" else "fp16"
+    return list(table.get(p) or table.get("fp16") or [])
+
+
+def video_files(engine: str, precision: str, model_id: str = "", subject: str = "all", screen: str = "green",
+                te_precision: str = "int8") -> List[FileSpec]:
+    """Every file a video job needs: the engine, SAM 3.1 when a subject is picked (or Matting Anything 2 needs a
+    prompt), and the image model for the frame-by-frame engine."""
+    rels: List[str] = []
+    if engine == "frame":
+        specs = files_for(model_id or "rmbg_2_0", precision, te_precision) if model_id else []
+    else:
+        specs = []
+        if engine == "corridorkey":
+            rels += _video_rel("corridorkey_blue" if screen == "blue" else "corridorkey_green", precision)
+        else:
+            rels += _video_rel(engine, precision)
+    if subject != "all":
+        rels += _video_rel("sam3", precision)
+    seen = {sp.dest for sp in specs}
+    for r in rels:
+        sp = _spec(r)
+        if sp.dest not in seen:
+            specs.append(sp)
+            seen.add(sp.dest)
+    return specs
+
+
 # ---------------------------------------------------------------- custom weights (your own BiRefNet checkpoints)
 CUSTOM_PREFIX = "custom:"
 CUSTOM_EXTS = (".safetensors", ".pth", ".pt", ".bin")
@@ -242,6 +364,14 @@ def download_groups() -> Dict[str, List[FileSpec]]:
     }
     for prec in ("int8", "fp16"):
         groups[f"All BiRefNet-family models ({prec.upper()})"] = [birefnet_file(m.id, prec) for m in BIREFNET_MODELS]
+    video_all = []
+    for key, label, _best in VIDEO_MODEL_ROWS:
+        specs = video_model_files(key, "int8")
+        if specs:
+            groups[f"Video: {label}"] = specs
+            video_all += specs
+    if video_all:
+        groups["Video: all video models (VRMBG-3.0, SAM 3.1, Matting Anything 2, CorridorKey)"] = video_all
     for m in BIREFNET_MODELS:
         groups[f"{m.label} (INT8 + FP16)"] = [birefnet_file(m.id, "int8"), birefnet_file(m.id, "fp16")]
     return groups

@@ -1,0 +1,378 @@
+"""SAM 3.1 Studio: effects, exports and the find / run jobs with a fake SAM engine (no GPU or model files)."""
+import json
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).parent))
+from test_video import H, N, W, write_source  # noqa: E402
+
+from rmbg_app.processing import sam_fx as fx  # noqa: E402
+from rmbg_app.processing import video as vid  # noqa: E402
+from rmbg_app.settings import AppSettings  # noqa: E402
+from rmbg_app.worker import studio_job as sj  # noqa: E402
+from rmbg_app.worker.runner import JobCancelled  # noqa: E402
+
+LEFT = np.zeros((H, W), np.float32)
+LEFT[:, : W // 2] = 1.0
+TOP = np.zeros((H, W), np.float32)
+TOP[: H // 2] = 1.0
+BOX = np.zeros((H, W), np.float32)
+BOX[H // 4: H // 2, W // 4: W // 2] = 1.0
+
+
+def _rgb(h=H, w=W):
+    rng = np.random.default_rng(0)
+    return rng.integers(0, 255, (h, w, 3), dtype=np.uint8)
+
+
+# ------------------------------------------------------------------------------------------------ effects
+def test_parse_concepts():
+    assert fx.parse_concepts(" person, Dog ;red   car\nperson,, ") == ["person", "Dog", "red car"]
+
+
+@pytest.mark.parametrize("effect", list(fx.EFFECTS))
+def test_every_effect_renders(effect):
+    rgb = _rgb()
+    opts = fx.FxOptions(effect=effect, strength=12, color=(255, 0, 0), hl_items=list(fx.HL_ITEMS))
+    frame, alpha = fx.render(rgb, [LEFT, BOX], [1, 2], {1: "person", 2: "dog"}, opts, {1: 0.9, 2: 0.7}, device="cpu")
+    if effect == "mask":
+        assert frame.shape == (H, W) and frame[:, : W // 2].min() == 255 and frame[:, W // 2:].max() == 0
+    else:
+        assert frame.shape == (H, W, 3) and frame.dtype == np.uint8
+    if effect in fx.ALPHA_EFFECTS:
+        exp = 1.0 if effect == "cutout" else 0.0
+        assert alpha is not None and abs(float(alpha[H // 2, 2]) - exp) < 1e-6
+    else:
+        assert alpha is None
+
+
+def test_effects_change_only_the_right_side():
+    rgb = _rgb()
+    for eff, inside_same in (("blur", False), ("blur_bg", True), ("splash", True), ("spotlight", True),
+                             ("pixelate", False), ("fill", False)):
+        opts = fx.FxOptions(effect=eff, strength=40, color=(255, 0, 0))
+        frame, _ = fx.render(rgb, [LEFT], [1], {}, opts, device="cpu")
+        left_same = np.abs(frame[:, : W // 2 - 8].astype(int) - rgb[:, : W // 2 - 8]).max() <= 1
+        right_same = np.abs(frame[:, W // 2 + 8:].astype(int) - rgb[:, W // 2 + 8:]).max() <= 1
+        assert left_same == inside_same, eff
+        assert right_same == (not inside_same), eff
+
+
+def test_replace_bg_with_picture_and_grow():
+    rgb = _rgb()
+    bg = np.zeros((H, W, 3), np.uint8)
+    bg[...] = (0, 0, 255)
+    frame, _ = fx.render(rgb, [BOX], [1], {}, fx.FxOptions(effect="replace_bg", bg_image=bg), device="cpu")
+    assert tuple(frame[2, 2]) == (0, 0, 255)
+    assert (frame[H // 4 + 2, W // 4 + 2] == rgb[H // 4 + 2, W // 4 + 2]).all()
+    grown, _ = fx.render(rgb, [BOX], [1], {}, fx.FxOptions(effect="mask", grow_px=4), device="cpu")
+    shrunk, _ = fx.render(rgb, [BOX], [1], {}, fx.FxOptions(effect="mask", grow_px=-4), device="cpu")
+    assert (grown > 127).sum() > (BOX > 0.5).sum() > (shrunk > 127).sum()
+
+
+def test_id_map_and_polygons():
+    mp = fx.id_map([LEFT, BOX], [3, 7], (H, W))
+    assert mp.dtype == np.uint16 and mp[0, 0] == 3 and mp[0, W - 1] == 0
+    polys = fx.polygons(BOX)
+    assert len(polys) == 1 and len(polys[0]) >= 8
+
+
+def test_exporter_pictures(tmp_path):
+    ex = fx.Exporter(tmp_path, "set", ["json", "coco", "yolo", "csv", "id_map"])
+    ex.add(0, {1: LEFT, 2: BOX}, {1: "person", 2: "dog"}, {1: 0.9, 2: 0.6}, file_name="a.png", size=(H, W))
+    ex.add(1, {1: TOP}, {1: "dog"}, file_name="b.png", size=(H, W))
+    paths = ex.close()
+    coco = json.loads(Path(paths["coco"]).read_text())
+    assert [c["name"] for c in coco["categories"]] == ["person", "dog"]
+    assert len(coco["images"]) == 2 and len(coco["annotations"]) == 3
+    assert coco["annotations"][0]["bbox"] == [0, 0, W // 2, H]
+    yolo = Path(paths["yolo"])
+    assert (yolo / "classes.txt").read_text().split() == ["person", "dog"]
+    lines = (yolo / "a.txt").read_text().strip().splitlines()
+    assert len(lines) == 2 and lines[0].startswith("0 ") and lines[1].startswith("1 ")
+    rows = Path(paths["csv"]).read_text().strip().splitlines()
+    assert rows[0] == "image,total,person,dog" and rows[1] == "a.png,2,1,1" and rows[2] == "b.png,1,0,1"
+    js = json.loads(Path(paths["json"]).read_text())
+    assert js["images"][0]["objects"][0]["box"] == [0, 0, W // 2, H]
+    idm = np.asarray(Image.open(Path(paths["id_map"]) / "a.png"))
+    assert idm.max() == 2
+
+
+def _export_all(out, masks_a, masks_b, video):
+    ex = fx.Exporter(out, "clip", ["json", "coco", "yolo", "csv", "id_map"], is_video=video, fps=25.0,
+                     size=(W, H))
+    ex.add(0, masks_a, {1: "person", 2: "dog"}, {1: 0.9}, size=(H, W))
+    ex.add(1, masks_b, {1: "person", 2: "dog"}, size=(H, W))
+    paths = ex.close()
+    js = json.loads(Path(paths["json"]).read_text())
+    coco = json.loads(Path(paths["coco"]).read_text())
+    yolo = sorted((p.name, p.read_text()) for p in Path(paths["yolo"]).glob("*.txt"))
+    maps = [np.asarray(Image.open(p)) for p in sorted(Path(paths["id_map"]).glob("*.png"))]
+    return js, coco, yolo, maps
+
+
+@pytest.mark.parametrize("dev", ["cpu", "cuda"])
+def test_exporter_torch_masks_match_numpy(tmp_path, dev):
+    """Video runs pass the tracker's torch masks (GPU statistics, threaded writes): the files must be the same
+    as from numpy masks, the COCO annotation ids in frame order."""
+    torch = pytest.importorskip("torch")
+    if dev == "cuda" and not torch.cuda.is_available():
+        pytest.skip("no CUDA")
+    a = {1: LEFT, 2: BOX}
+    b = {1: TOP, 2: np.zeros_like(BOX)}
+    ref = _export_all(tmp_path / "np", a, b, True)
+    tt = lambda d: {k: torch.from_numpy(v).to(dev) for k, v in d.items()}  # noqa: E731
+    got = _export_all(tmp_path / "t", tt(a), tt(b), True)
+    assert got[0]["frames"] == ref[0]["frames"] and got[0]["objects"] == ref[0]["objects"]
+    assert got[1]["annotations"] == ref[1]["annotations"]
+    assert [x["id"] for x in got[1]["annotations"]] == [1, 2, 3]
+    assert got[2] == ref[2]
+    assert len(got[3]) == 2 and all((x == y).all() for x, y in zip(got[3], ref[3]))
+    assert got[3][0][H // 4 + 1, W // 4 + 1] == 2 and got[3][0][0, 0] == 1  # the smaller object on top
+
+
+def test_plain_writer_paths(tmp_path):
+    """Mask-only and RGB-only writers skip the colour pipeline and take torch or numpy masks of any dtype."""
+    torch = pytest.importorskip("torch")
+    rgb = _rgb()
+    w = vid.VideoOutputs(tmp_path, "m", 25.0, (W, H), ["mask_mp4"])
+    w.abort()
+    seen = []
+    w.sinks = {"mask_mp4": type("S", (), {"put": lambda self, f: seen.append(f)})()}
+    w.write(rgb, torch.from_numpy(LEFT))
+    w.write(rgb, (LEFT * 255).astype(np.uint8))
+    w.write(rgb, torch.from_numpy((LEFT * 255).astype(np.uint8)))
+    w.write(rgb, LEFT)
+    for f in seen:
+        assert f.dtype == np.uint8 and f[0, 0] == 255 and f[0, -1] == 0
+    w2 = vid.VideoOutputs(tmp_path, "r", 25.0, (W, H), ["rgb_mp4"])
+    w2.abort()
+    got = []
+    w2.sinks = {"rgb_mp4": type("S", (), {"put": lambda self, f: got.append(f)})()}
+    w2.write(rgb, rgb[..., 0])
+    assert (got[0][:H, :W] == rgb).all()
+
+
+# ------------------------------------------------------------------------------------------------ jobs
+class FakeSAM:
+    def __init__(self):
+        self.calls, self.prompts, self.mode, self.kw = [], None, None, {}
+
+    def segment_image(self, rgb, text=None, points=None, point_labels=None, box=None, **kw):
+        self.calls.append({"text": text, "points": points, "box": box})
+        if text == "person":
+            return [{"mask": LEFT.copy(), "score": 0.9, "box": [0, 0, W // 2, H], "obj_id": 0},
+                    {"mask": BOX.copy(), "score": 0.6, "box": [W // 4, H // 4, W // 2, H // 2], "obj_id": 1}]
+        if text == "dog":
+            return [{"mask": TOP.copy(), "score": 0.8, "box": [0, 0, W, H // 2], "obj_id": 0}]
+        if text == "visual":
+            return [{"mask": BOX.copy(), "score": 0.7, "box": [W // 4, H // 4, W // 2, H // 2], "obj_id": 0}]
+        if points is not None or box is not None:
+            return [{"mask": BOX.copy(), "score": 0.95, "box": [W // 4, H // 4, W // 2, H // 2], "obj_id": 0}] * 3
+        return []
+
+    def track_video(self, frames, prompts, mode="selected", cancel=None, num_frames=None, **kw):
+        self.prompts, self.mode, self.kw = prompts, mode, kw
+        return self._run(frames, prompts)
+
+    def _run(self, frames, prompts):
+        self.obj_info = {}
+        got = list(frames)
+        for i, _rgb in got:
+            if any(p.get("text") for p in prompts):
+                self.obj_info = {5: {"text": "dog"}}
+                yield i, {5: TOP.copy()}
+            else:
+                yield i, {int(p["obj_id"]): (LEFT if int(p["obj_id"]) == 1 else BOX).copy() for p in prompts}
+
+
+class FakeMAM2:
+    """Soft mattes: 0.6 inside each prompt mask (so a test can tell them from SAM's hard 0 / 1 masks)."""
+
+    def __init__(self):
+        self.prompts = None
+
+    def matte_image(self, rgb, prompts, matter_max_size=None):
+        return {p["obj_id"]: np.asarray(p["mask"], np.float32) * 0.6 for p in prompts}
+
+    def track_video(self, frames, prompts, matter_max_size=None, cancel=None, num_frames=None, output="numpy"):
+        self.prompts, self.output = prompts, output
+        assert callable(frames)
+        for i, _rgb in frames(0, None):
+            yield i, {p["obj_id"]: np.asarray(p["mask"], np.float32) * 0.6 for p in prompts}
+
+
+class FakeRunner:
+    device = "cpu"
+
+    def __init__(self):
+        self.cancel = threading.Event()
+        self.events = []
+        self.sam = FakeSAM()
+        self.mam = FakeMAM2()
+
+    def log(self, msg, job=None):
+        self.events.append(("log", msg))
+
+    def emit(self, evt):
+        self.events.append(("emit", evt))
+
+    def state(self, *a, **k):
+        pass
+
+    def check_cancel(self):
+        if self.cancel.is_set():
+            raise JobCancelled()
+
+    def free_for_video(self, keep, s):
+        pass
+
+    def get_video_engine(self, job, key, s, precision=None):
+        assert key in ("sam3", "mam2")
+        return self.sam if key == "sam3" else self.mam
+
+    def drop_video(self, key):
+        self.dropped = getattr(self, "dropped", []) + [key]
+
+    def items(self):
+        return [e for t, e in self.events if t == "emit" and e.get("t") == "item"]
+
+
+def _job(tmp_path, kind, inputs, extra, **settings):
+    s = AppSettings(output_dir=str(tmp_path), **settings)
+    return {"id": "s1", "kind": kind, "settings": s.to_dict(), "inputs": [str(p) for p in inputs], "extra": extra,
+            "output_dir": str(tmp_path)}
+
+
+@pytest.fixture
+def picture(tmp_path):
+    p = tmp_path / "pic.png"
+    Image.fromarray(_rgb()).save(p)
+    return p
+
+
+def test_find_numbers_concepts_and_clicks(tmp_path, picture):
+    r = FakeRunner()
+    extra = {"media": "image", "concepts": ["person", "dog"], "objects": [{"points": [[5, 5]], "labels": [1]}]}
+    out = sj.StudioJob(r, _job(tmp_path, "sam_find", [picture], extra)).run()
+    assert out["found"] == 4
+    it = r.items()[-1]
+    assert [c["obj_id"] for c in it["candidates"]] == [1, 2, 3, 4]
+    assert [c["label"] for c in it["candidates"]] == ["person", "person", "dog", "object 1"]
+    assert Path(it["outputs"]["overlay"]).is_file()
+
+
+def test_find_exemplar_without_concepts(tmp_path, picture):
+    r = FakeRunner()
+    extra = {"media": "image", "concepts": [], "objects": [], "exemplar": [10, 10, 20, 20]}
+    sj.StudioJob(r, _job(tmp_path, "sam_find", [picture], extra)).run()
+    assert r.sam.calls[0]["text"] == "visual" and r.sam.calls[0]["box"] == [10, 10, 20, 20]
+    assert r.items()[-1]["candidates"][0]["label"] == "similar"
+
+
+def test_find_needs_a_prompt(tmp_path, picture):
+    with pytest.raises(RuntimeError, match="concepts"):
+        sj.StudioJob(FakeRunner(), _job(tmp_path, "sam_find", [picture], {"media": "image"})).run()
+
+
+def test_run_picture_keep_effect_and_exports(tmp_path, picture):
+    r = FakeRunner()
+    extra = {"media": "image", "concepts": ["person", "dog"], "keep": [1, 3]}
+    out = sj.StudioJob(r, _job(tmp_path, "sam_run", [picture], extra, sam_effect="blur",
+                               sam_exports=["effect", "object_masks", "cutouts", "coco", "json"])).run()
+    assert out["objects"] == 2
+    files = {k: v for it in r.items() for k, v in it["outputs"].items()}
+    assert Path(files["effect"]).name == "pic_blur.png"
+    masks = sorted(Path(v).name for k, v in files.items() if k.startswith("object_masks"))
+    assert masks == ["pic_obj01_person_mask.png", "pic_obj03_dog_mask.png"]
+    cuts = [Path(v) for k, v in files.items() if k.startswith("cutouts")]
+    assert len(cuts) == 2 and Image.open(cuts[0]).mode == "RGBA"
+    coco = json.loads(Path(files["coco"]).read_text())
+    assert len(coco["annotations"]) == 2
+
+
+def test_run_picture_min_area_drops_small(tmp_path, picture):
+    r = FakeRunner()
+    out = sj.StudioJob(r, _job(tmp_path, "sam_run", [picture], {"media": "image", "concepts": ["person"]},
+                               sam_min_area=10.0, sam_exports=["json"])).run()
+    assert out["objects"] == 1  # BOX is 6.25 % of the frame
+
+
+def test_run_folder_makes_one_dataset(tmp_path):
+    folder = tmp_path / "set"
+    folder.mkdir()
+    for n in ("a", "b", "c"):
+        Image.fromarray(_rgb()).save(folder / f"{n}.jpg")
+    r = FakeRunner()
+    out = sj.StudioJob(r, {**_job(tmp_path, "sam_run", [], {"media": "folder", "concepts": ["dog"],
+                                                             "objects": [{"points": [[1, 1]]}]},
+                                  sam_effect="highlight", sam_exports=["effect", "yolo", "coco"]),
+                           "input_dir": str(folder)}).run()
+    assert out["pictures"] == 3 and out["objects"] == 3
+    assert all(c["points"] is None for c in r.sam.calls)  # clicks are dropped for a folder
+    coco = json.loads((tmp_path / "sam3" / "set" / "set_coco.json").read_text())
+    assert [i["file_name"] for i in coco["images"]] == ["a.jpg", "b.jpg", "c.jpg"]
+    assert (tmp_path / "sam3" / "set" / "set_yolo" / "b.txt").is_file()
+
+
+@pytest.fixture
+def clip(tmp_path):
+    return write_source(tmp_path / "clip.mp4")
+
+
+def test_run_video_selected_objects(tmp_path, clip):
+    r = FakeRunner()
+    extra = {"media": "video", "concepts": ["person"], "keep": [1, 2], "frame_index": 0}
+    out = sj.StudioJob(r, _job(tmp_path, "sam_run", [clip], extra, sam_effect="pixelate",
+                               sam_exports=["effect", "object_masks", "json", "csv", "id_map"],
+                               audio_codec="none")).run()
+    assert r.sam.mode == "selected" and [p["obj_id"] for p in r.sam.prompts] == [1, 2]
+    assert out["frames"] == N and out["objects"] == 2
+    files = r.items()[-1]["outputs"]
+    eff = files["effect_rgb_mp4"]
+    assert Path(eff).name == "clip_pixelate.mp4" and vid.probe(eff)["frames"] == N
+    obj = sorted(Path(v).name for k, v in files.items() if k.startswith("object_masks"))
+    assert obj == ["clip_obj01_person_mask.mp4", "clip_obj02_person_mask.mp4"]
+    js = json.loads(Path(files["json"]).read_text())
+    assert len(js["frames"]) == N and js["objects"]["1"]["label"] == "person"
+    assert len(list(Path(files["id_map"]).glob("*.png"))) == N
+
+
+def test_run_video_new_objects_get_concept_labels(tmp_path, clip):
+    r = FakeRunner()
+    extra = {"media": "video", "concepts": ["dog"], "keep": None, "frame_index": 2, "preview": True}
+    out = sj.StudioJob(r, _job(tmp_path, "sam_run", [clip], extra, sam_effect="cutout", sam_detect_every=5,
+                               sam_exports=["effect", "json"], audio_codec="none")).run()
+    assert r.sam.mode == "all_instances" and r.sam.prompts[0]["text"] == "dog"
+    assert r.sam.kw["detect_every"] == 5
+    assert out["labels"] == ["dog"]
+    files = r.items()[-1]["outputs"]
+    assert files["effect_webm_alpha"].endswith("clip_try_0s_cutout_alpha.webm")
+
+
+def test_run_video_mam2_soft_edges(tmp_path, clip):
+    """Edges = Matting Anything 2: SAM 3.1 finds the objects on the picked frame, MAM2 follows and mattes them."""
+    r = FakeRunner()
+    extra = {"media": "video", "concepts": ["person"], "keep": [1], "frame_index": 0}
+    out = sj.StudioJob(r, _job(tmp_path, "sam_run", [clip], extra, sam_effect="mask", sam_matte="mam2",
+                               sam_detect_every=5, sam_exports=["effect", "object_masks"], audio_codec="none")).run()
+    assert r.sam.prompts is None  # SAM 3.1 only detected; it did not track
+    assert [p["obj_id"] for p in r.mam.prompts] == [1] and r.mam.output == "torch"
+    assert any("objects that appear later are not added" in m for t, m in r.events if t == "log")
+    assert out["frames"] == N
+    files = r.items()[-1]["outputs"]
+    m = [f[..., 0] for f in vid.iter_frames(files["effect_mask_mp4"])]
+    assert len(m) == N and 140 < int(m[0][H // 2, 4]) < 170  # the soft 0.6 matte, not a hard 255
+
+
+def test_run_video_cancel(tmp_path, clip):
+    r = FakeRunner()
+    r.cancel.set()
+    with pytest.raises(JobCancelled):
+        sj.StudioJob(r, _job(tmp_path, "sam_run", [clip], {"media": "video", "concepts": ["person"]},
+                             sam_exports=["effect"], audio_codec="none")).run()

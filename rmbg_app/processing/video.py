@@ -36,6 +36,7 @@ try:
 except Exception:  # pragma: no cover
     torch = None
 
+from . import encoding as enc
 from . import postprocess as pp
 
 try:
@@ -45,7 +46,8 @@ except Exception:  # pragma: no cover
 
 log = logging.getLogger(__name__)
 
-KINDS = ("webm_alpha", "prores4444", "greenscreen_mp4", "mask_mp4", "cutout_mp4_on_bg_image", "png_sequence")
+KINDS = ("webm_alpha", "prores4444", "greenscreen_mp4", "mask_mp4", "cutout_mp4_on_bg_image", "png_sequence",
+         "rgb_mp4")
 _SUFFIX = {
     "webm_alpha": "_alpha.webm",
     "prores4444": "_prores4444.mov",
@@ -53,10 +55,24 @@ _SUFFIX = {
     "mask_mp4": "_mask.mp4",
     "cutout_mp4_on_bg_image": "_on_bg.mp4",
     "png_sequence": "_png",
+    "rgb_mp4": ".mp4",  # a finished colour frame passed as rgb (SAM 3.1 Studio effects)
 }
 _HAS_ALPHA = {"webm_alpha", "prores4444", "png_sequence"}
-_EVEN = {"webm_alpha", "greenscreen_mp4", "mask_mp4", "cutout_mp4_on_bg_image"}
-_AUDIO = {"webm_alpha", "prores4444", "greenscreen_mp4", "cutout_mp4_on_bg_image"}  # mattes carry no audio
+
+
+def _np_to_t(a: np.ndarray):
+    """numpy -> torch without the non-writable warning: decoded frames are often read-only buffers, and the
+    tensor is only read (it is moved to the GPU at once), so the memory is shared, not copied."""
+    a = np.ascontiguousarray(a)
+    if not a.flags.writeable:
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            return torch.from_numpy(a)
+    return torch.from_numpy(a)
+_EVEN = {"webm_alpha", "greenscreen_mp4", "mask_mp4", "cutout_mp4_on_bg_image", "rgb_mp4"}
+_AUDIO = {"webm_alpha", "prores4444", "greenscreen_mp4", "cutout_mp4_on_bg_image", "rgb_mp4"}  # mattes carry no audio
+_CUSTOM_KINDS = {"greenscreen_mp4", "cutout_mp4_on_bg_image", "rgb_mp4"}  # custom FFmpeg video arguments apply here
 
 _BELOW_NORMAL = 0x00004000
 _NO_WINDOW = 0x08000000
@@ -347,12 +363,41 @@ def _audio_codec_for(container_ext: str) -> str:
     return {".webm": "libopus", ".mov": "pcm_s16le"}.get(container_ext, "aac")
 
 
+def _bitrate(text: str | None) -> int | None:
+    t = str(text or "").strip().lower()
+    try:
+        return int(float(t[:-1]) * 1000) if t.endswith("k") else (int(t) if t else None)
+    except ValueError:
+        return None
+
+
+def _pyav_args(args: list[str]) -> tuple[str, str, dict]:
+    """FFmpeg video arguments (from encoding.py) -> (codec, pix_fmt, PyAV stream options)."""
+    codec, pix, opts = "libx264", "yuv420p", {}
+    for i in range(0, len(args) - 1, 2):
+        name, val = args[i].lstrip("-"), args[i + 1]
+        if name in ("c:v", "vcodec", "codec:v"):
+            codec = val
+        elif name == "pix_fmt":
+            pix = val
+        elif name != "tag:v":
+            opts[name.split(":")[0]] = val
+    return codec, pix, opts
+
+
+def _arg(args: list[str], *names: str) -> str | None:
+    for i in range(len(args) - 1):
+        if args[i].lower() in names:
+            return args[i + 1]
+    return None
+
+
 class _PyAVSink(_ThreadedSink):
     """In-process fallback encoder (PyAV wheels bundle libvpx-vp9, prores_ks, libx264, libx265)."""
 
     def __init__(self, path: Path, codec: str, pix_fmt: str, in_fmt: str, size: tuple[int, int], fps: Fraction,
                  options: dict, audio_from: str | None, audio_start: float, audio_duration: float | None,
-                 queue_size: int = 8):
+                 queue_size: int = 8, audio_codec: str | None = None, audio_bitrate: str | None = None):
         super().__init__(path, queue_size)
         self.in_fmt, self.size, self.fps = in_fmt, size, fps
         self.container = av.open(str(path), "w")
@@ -377,10 +422,13 @@ class _PyAVSink(_ThreadedSink):
                 self.audio_in = av.open(str(audio_from))
                 if self.audio_in.streams.audio:
                     ain = self.audio_in.streams.audio[0]
-                    acodec = _audio_codec_for(path.suffix.lower())
+                    acodec = audio_codec or _audio_codec_for(path.suffix.lower())
                     rate = 48000 if acodec == "libopus" else (ain.codec_context.sample_rate or 48000)
                     layout = "stereo" if (ain.codec_context.channels or 2) >= 2 else "mono"
                     self.audio_out = self.container.add_stream(acodec, rate=rate, layout=layout)
+                    br = _bitrate(audio_bitrate)
+                    if br and acodec in ("aac", "libopus"):
+                        self.audio_out.bit_rate = br
                 else:
                     self.audio_in.close()
                     self.audio_in = None
@@ -509,7 +557,11 @@ class VideoOutputs:
     bg_color: green-screen colour; bg_image: picture behind ``cutout_mp4_on_bg_image`` (cover-resized).
     audio_from: source video whose first audio stream is muxed into WebM (Opus), MOV (PCM) and the colour
     MP4s (AAC), trimmed to [audio_start, audio_start + video length].
-    codec: 'h264' | 'h265' for the MP4 kinds. crf: dict per kind to override quality.
+    encoding: encoding.Encoding (codec incl. NVIDIA NVENC with a CPU fallback, quality, preset, pixel format,
+    H.265 tune, AV1 film grain, WebM / ProRes options, audio codec, custom FFmpeg video arguments). Without it
+    ``codec`` ('h264' | 'h265' ...) picks the MP4 codec at its default quality. crf: dict per kind to override
+    the quality value. log_fn: receives the encoder notes (GPU encoder used, fallback reasons); also kept in
+    ``.notes``.
     refine_foreground: decontaminate edge colours per frame (postprocess.refine_foreground) for the
     composited and alpha kinds. backend: 'auto' (FFmpeg when found, else PyAV) | 'ffmpeg' | 'pyav'.
     """
@@ -519,7 +571,7 @@ class VideoOutputs:
                  bg_image: Any = None, audio_start: float = 0.0, audio_duration: float | None = None,
                  codec: str = "h264", crf: dict | None = None, backend: str = "auto",
                  refine_foreground: bool = False, refine_radius: int = 90, device: Any = None,
-                 overwrite: bool = False, queue_size: int = 8):
+                 overwrite: bool = False, queue_size: int = 8, encoding: Any = None, log_fn: Any = None):
         kinds = list(dict.fromkeys(kinds))
         bad = [k for k in kinds if k not in KINDS]
         if bad or not kinds:
@@ -533,16 +585,27 @@ class VideoOutputs:
         self.size = (int(size[0]), int(size[1]))
         self.kinds = kinds
         self.bg_color = pp.parse_color(bg_color, (0, 255, 0))
-        self.codec = codec.lower()
+        if isinstance(encoding, enc.Encoding):
+            self.enc = encoding
+        else:
+            key = enc.codec_key(codec)
+            self.enc = enc.Encoding(codec=key, quality=enc.CODECS[key].q_default,
+                                    preset="medium" if key == "h265" else "fast")
+        self.codec = self.enc.codec
         self.crf = crf or {}
+        self.notes: list[str] = []
+        self._log_fn = log_fn
         self.refine = refine_foreground
         self.refine_radius = refine_radius
         self.device = device
         self.frames = 0
         self.audio_from = str(audio_from) if audio_from else None
+        self.audio_codec_src = None
         if self.audio_from:
             try:
-                if not probe(self.audio_from)["has_audio"]:
+                info = probe(self.audio_from)
+                self.audio_codec_src = info.get("audio_codec")
+                if not info["has_audio"]:
                     self.audio_from = None
             except Exception:
                 self.audio_from = None
@@ -561,11 +624,20 @@ class VideoOutputs:
         self.backend = "ffmpeg" if (backend in ("auto", "ffmpeg") and exe) else "pyav"
         if self.backend == "pyav":
             _require_av()
+        self._custom, self._custom_suffix, err = enc.parse_custom_args(self.enc.custom_args, self.enc.codec)
+        if err:
+            raise ValueError(f"Custom FFmpeg video arguments: {err}")
+        if self._custom and self.backend == "pyav":
+            self._note("[Video encode] Custom FFmpeg video arguments need FFmpeg; using the codec settings instead.")
+            self._custom = []
         self.paths: dict[str, Path] = {}
         self.sinks: dict[str, _ThreadedSink] = {}
         try:
             for k in kinds:
-                p = self.out_dir / f"{self.name}{_SUFFIX[k]}"
+                suffix = _SUFFIX[k]
+                if self._custom and k in _CUSTOM_KINDS:
+                    suffix = suffix[: -len(".mp4")] + self._custom_suffix
+                p = self.out_dir / f"{self.name}{suffix}"
                 p = p if overwrite else _unique(p)
                 self.paths[k] = p
                 self.sinks[k] = self._make_sink(k, p, queue_size, overwrite)
@@ -574,25 +646,66 @@ class VideoOutputs:
             raise
 
     # encoders --------------------------------------------------------------------------------------------
+    def _note(self, msg: str):
+        if msg in self.notes:
+            return
+        self.notes.append(msg)
+        log.info(msg)
+        if self._log_fn:
+            try:
+                self._log_fn(msg)
+            except Exception:
+                pass
+
+    def _codec_here(self) -> str:
+        """The MP4 codec key this back end can use (NVENC is resolved later by a test encode)."""
+        key = self.enc.codec
+        if self.backend == "pyav" and key in enc.NVENC_CPU_FALLBACK:
+            cpu = enc.NVENC_CPU_FALLBACK[key]
+            self._note(f"[Video encode] NVENC needs FFmpeg; using {enc.CODECS[cpu].encoder} (CPU).")
+            key = cpu
+        if key in enc.NVENC_CPU_FALLBACK:
+            return key
+        have = set(av.codecs_available) if self.backend == "pyav" and av is not None else ffmpeg_encoders()
+        chain = {"av1": ["av1", "h265", "h264"], "h265": ["h265", "h264"]}.get(key, [key])
+        for k in chain:
+            if not have or enc.CODECS[k].encoder in have:
+                if k != key:
+                    self._note(f"[Video encode] {enc.CODECS[key].encoder} is not in this FFmpeg; using "
+                               f"{enc.CODECS[k].encoder}.")
+                return k
+        return "h264"
+
+    @staticmethod
+    def _with_quality(args: list[str], q: Any) -> list[str]:
+        out = list(args)
+        for i in range(len(out) - 1):
+            if out[i] in ("-crf", "-cq"):
+                out[i + 1] = str(int(q))
+        return out
+
     def _spec(self, kind: str) -> dict:
-        """codec, output pix_fmt, input pix_fmt, encoder options (FFmpeg names), audio codec."""
-        h265 = self.codec in ("h265", "hevc", "x265")
-        crf_mp4 = str(self.crf.get(kind, 20 if h265 else 18))
+        """Input pixel format and FFmpeg video arguments (from -c:v on) for one output kind."""
+        e = self.enc
+        w, h = self.even_size
         if kind == "webm_alpha":
-            return {"codec": "libvpx-vp9", "pix": "yuva420p", "in": "rgba",
-                    "opts": {"crf": self.crf.get(kind, 28), "b:v": 0, "row-mt": 1, "deadline": "realtime",
-                             "cpu-used": 8, "tile-columns": 2, "auto-alt-ref": 0}}  # 3.2x faster than good/4
+            return {"in": "rgba", "args": enc.webm_alpha_args(self.crf.get(kind, e.webm_quality), e.webm_speed)}
         if kind == "prores4444":
-            return {"codec": "prores_ks", "pix": "yuva444p10le", "in": "rgba",
-                    "opts": {"profile:v": 4444, "alpha_bits": 16, "vendor": "apl0"}}
-        enc = "libx265" if h265 else "libx264"
-        opts = {"crf": crf_mp4, "preset": "medium" if h265 else "fast"}
-        if h265:
-            opts["tag:v"] = "hvc1"
+            return {"in": "rgba", "args": enc.prores_args(e.prores_profile)}
+        codec = self._codec_here()
         if kind == "mask_mp4":
-            opts["crf"] = str(self.crf.get(kind, 12))
-            return {"codec": enc, "pix": "yuv420p", "in": "gray", "opts": opts}
-        return {"codec": enc, "pix": "yuv420p", "in": "rgb24", "opts": opts}
+            args = enc.mask_args(codec, e.preset, w, h, log=self._note)
+            if kind in self.crf:
+                args = self._with_quality(args, self.crf[kind])
+            return {"in": "gray", "args": args}
+        if self._custom and kind in _CUSTOM_KINDS:
+            args = list(self._custom)
+            if _arg(args, "-pix_fmt") is None:
+                args += enc.default_pix_args(_arg(args, "-c:v", "-vcodec", "-codec:v") or "", e.pix_fmt)
+            return {"in": "rgb24", "args": args, "custom": True}
+        args = enc.video_args(codec, self.crf.get(kind, e.quality), e.pix_fmt, e.preset, e.h265_tune,
+                              e.av1_film_grain, w, h, log=self._note)
+        return {"in": "rgb24", "args": args}
 
     def _make_sink(self, kind: str, path: Path, queue_size: int, overwrite: bool) -> _ThreadedSink:
         if kind == "png_sequence":
@@ -600,14 +713,16 @@ class VideoOutputs:
         spec = self._spec(kind)
         size = self.even_size if kind in _EVEN else self.size
         audio = self.audio_from if kind in _AUDIO else None
+        aargs = enc.audio_args(self.enc.audio, path.suffix, self.audio_codec_src, self.enc.audio_bitrate) \
+            if audio else None
+        if aargs is None:
+            audio = None
         if self.backend == "pyav":
-            opts = {k.split(":")[0]: v for k, v in spec["opts"].items() if k != "tag:v"}
-            if spec["codec"] == "prores_ks":
-                opts = {"profile": "4444", "alpha_bits": "16", "vendor": "apl0"}
-            if spec["codec"] == "libvpx-vp9":
-                opts["b"] = opts.pop("b", "0")
-            return _PyAVSink(path, spec["codec"], spec["pix"], spec["in"], size, self.fps, opts, audio,
-                             self.audio_start, self.audio_duration, queue_size)
+            codec, pix, opts = _pyav_args(spec["args"])
+            acodec = None if not aargs or aargs[1] == "copy" else aargs[1]
+            return _PyAVSink(path, codec, pix, spec["in"], size, self.fps, opts, audio,
+                             self.audio_start, self.audio_duration, queue_size,
+                             audio_codec=acodec, audio_bitrate=_arg(aargs or [], "-b:a"))
         exe = ffmpeg_path()
         cmd = [exe, "-hide_banner", "-nostdin", "-loglevel", "error", "-y" if overwrite else "-n",
                "-f", "rawvideo", "-pix_fmt", spec["in"], "-s", f"{size[0]}x{size[1]}",
@@ -621,22 +736,23 @@ class VideoOutputs:
         cmd += ["-map", "0:v:0"]
         if audio:
             cmd += ["-map", "1:a:0?"]
-        if spec["in"] != "gray":
-            cmd += ["-vf", "scale=out_color_matrix=bt709:out_range=tv"]
-        cmd += ["-c:v", spec["codec"], "-pix_fmt", spec["pix"]]
-        for k, v in spec["opts"].items():
-            cmd += [f"-{k}", str(v)]
+        args = list(spec["args"])
+        vf = "scale=out_color_matrix=bt709:out_range=tv" if spec["in"] != "gray" else ""
+        for name in ("-vf", "-filter:v"):  # a custom -vf runs after the colour conversion
+            while name in args:
+                i = args.index(name)
+                vf = f"{vf},{args[i + 1]}" if vf else args[i + 1]
+                del args[i: i + 2]
+        if vf:
+            cmd += ["-vf", vf]
+        cmd += args
         cmd += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
         if audio:
-            acodec = _audio_codec_for(path.suffix.lower())
-            cmd += ["-c:a", acodec]
-            if acodec == "libopus":
-                cmd += ["-b:a", "160k"]
-            elif acodec == "aac":
-                cmd += ["-b:a", "192k"]
-            # pad the audio with silence so the video always decides the length: a shorter audio track
-            # must not end the encode (and break the pipe), a longer one is cut at the last frame
-            cmd += ["-af", "apad", "-shortest"]
+            cmd += aargs
+            if aargs[1] != "copy":
+                # pad the audio with silence so the video always decides the length: a shorter audio track
+                # must not end the encode (and break the pipe), a longer one is cut at the last frame
+                cmd += ["-af", "apad", "-shortest"]
         if path.suffix.lower() in (".mp4", ".mov"):
             cmd += ["-movflags", "+faststart"]
         cmd.append(str(path))
@@ -651,24 +767,31 @@ class VideoOutputs:
         widths = ((0, ph), (0, pw)) + (((0, 0),) if arr.ndim == 3 else ())
         return np.pad(arr, widths, mode="edge")
 
-    def _write_torch(self, rgb: Any, alpha: Any) -> bool:
+    def _write_torch(self, rgb: Any, alpha: Any, foreground: Any = None) -> bool:
         """GPU path: colour cleanup, RGBA assembly and composites in torch, one copy back per output."""
         if torch is None or not torch.cuda.is_available() or str(self.device) in ("cpu", "numpy"):
             return False
         dev = torch.device("cuda")
-        rgb_t = (rgb if torch.is_tensor(rgb) else torch.from_numpy(np.ascontiguousarray(pp.as_rgb_uint8(rgb))))
+        rgb_t = rgb if torch.is_tensor(rgb) else _np_to_t(pp.as_rgb_uint8(rgb))
         rgb_t = rgb_t.to(dev, non_blocking=True)
         if rgb_t.ndim != 3 or rgb_t.shape[-1] != 3:
             return False
         h, w = rgb_t.shape[:2]
         if (w, h) != self.size:
             raise ValueError(f"frame size {w}x{h} differs from the writer size {self.size[0]}x{self.size[1]}")
-        a_t = alpha if torch.is_tensor(alpha) else torch.from_numpy(np.ascontiguousarray(pp.as_alpha_float(alpha, (h, w))))
-        a_t = a_t.to(dev, non_blocking=True).float()
-        if a_t.dtype == torch.uint8:
-            a_t = a_t / 255.0
+        a_t = alpha if torch.is_tensor(alpha) else _np_to_t(pp.as_alpha_float(alpha, (h, w)))
+        a_t = a_t.to(dev, non_blocking=True)
+        a_t = a_t.float() / 255.0 if a_t.dtype == torch.uint8 else a_t.float()
         a_t = a_t.clamp(0, 1)
-        fg = pp.refine_foreground(rgb_t, a_t, self.refine_radius, "cuda") if self.refine else rgb_t.float() / 255.0
+        if foreground is not None:  # a model's own unmixed foreground colour (CorridorKey): use it as it is
+            f_t = foreground if torch.is_tensor(foreground) else torch.from_numpy(
+                np.ascontiguousarray(pp.as_rgb_uint8(foreground)))
+            f_t = f_t.to(dev, non_blocking=True)
+            fg = f_t.float() / 255.0 if f_t.dtype == torch.uint8 else f_t.float()
+        elif self.refine:
+            fg = pp.refine_foreground(rgb_t, a_t, self.refine_radius, "cuda")
+        else:
+            fg = rgb_t.float() / 255.0
         fg8 = (fg.clamp(0, 1) * 255.0 + 0.5).to(torch.uint8)
         a8 = (a_t * 255.0 + 0.5).to(torch.uint8)
         a3 = a_t[..., None]
@@ -680,6 +803,8 @@ class VideoOutputs:
                 frame = rgba_np
             elif k == "mask_mp4":
                 frame = a8.cpu().numpy()
+            elif k == "rgb_mp4":
+                frame = rgb_t.cpu().numpy()
             else:
                 if k == "greenscreen_mp4":
                     bg = torch.tensor(self.bg_color, device=dev, dtype=torch.float32).view(1, 1, 3) / 255.0
@@ -696,9 +821,53 @@ class VideoOutputs:
         self.frames += 1
         return True
 
-    def write(self, rgb: Any, alpha: Any):
+    def _write_plain(self, rgb: Any, alpha: Any, foreground: Any) -> bool:
+        """Writers with only a mask and / or the RGB frame as given need no colour work: copy those straight
+        to the encoders (no upload of the frame to the GPU just to read it back, as per-object mask videos and
+        the Studio's rendered effect frames would otherwise do)."""
+        if foreground is not None or not set(self.sinks) <= {"mask_mp4", "rgb_mp4"}:
+            return False
+        frames = {}
+        if "rgb_mp4" in self.sinks:
+            f = pp.as_rgb_uint8(rgb)
+            frames["rgb_mp4"] = f
+            h, w = f.shape[:2]
+        elif getattr(rgb, "ndim", 0) == 3:  # the source frame still decides the size (no decode-free check)
+            h, w = (int(rgb.shape[0]), int(rgb.shape[1])) if rgb.shape[-1] in (3, 4) else (
+                int(rgb.shape[1]), int(rgb.shape[2]))
+        else:
+            h, w = self.size[1], self.size[0]
+        if "mask_mp4" in self.sinks:
+            if torch is not None and torch.is_tensor(alpha):
+                a = alpha.detach()
+                while a.ndim > 2:
+                    a = a[0]
+                a8 = a if a.dtype == torch.uint8 else (a.float().clamp(0, 1) * 255.0 + 0.5).to(torch.uint8)
+                a8 = a8.cpu().numpy()
+            else:
+                a = np.asarray(alpha)
+                a8 = a if (a.dtype == np.uint8 and a.ndim == 2) else (
+                    pp.as_alpha_float(alpha, (h, w)) * 255.0 + 0.5).astype(np.uint8)
+            if a8.shape[:2] != (h, w):
+                a8 = cv2.resize(a8, (w, h), interpolation=cv2.INTER_LINEAR)
+            frames["mask_mp4"] = a8
+        if (w, h) != self.size:
+            raise ValueError(f"frame size {w}x{h} differs from the writer size {self.size[0]}x{self.size[1]}")
+        for k, sink in self.sinks.items():
+            frame = frames[k]
+            if k in _EVEN:
+                frame = self._pad_even(frame)
+            sink.put(np.ascontiguousarray(frame))
+        self.frames += 1
+        return True
+
+    def write(self, rgb: Any, alpha: Any, foreground: Any = None):
+        """One frame: source RGB, its alpha and optionally the foreground colour to use instead of the source
+        (decontaminated by ``refine_foreground`` when that is on and no foreground is given)."""
+        if self._write_plain(rgb, alpha, foreground):
+            return
         try:
-            if self._write_torch(rgb, alpha):
+            if self._write_torch(rgb, alpha, foreground):
                 return
         except ValueError:
             raise
@@ -710,7 +879,11 @@ class VideoOutputs:
             raise ValueError(f"frame size {w}x{h} differs from the writer size {self.size[0]}x{self.size[1]}")
         a_f = pp.as_alpha_float(alpha, (h, w))
         a8 = (a_f * 255.0 + 0.5).astype(np.uint8)
-        fg = pp.refine_foreground(rgb, a_f, self.refine_radius, self.device) if self.refine else rgb
+        if foreground is not None:
+            fg = pp.as_rgb_uint8(foreground.cpu().numpy() if torch is not None and torch.is_tensor(foreground)
+                                 else foreground)
+        else:
+            fg = pp.refine_foreground(rgb, a_f, self.refine_radius, self.device) if self.refine else rgb
         rgba = None
         a16 = None
         for k, sink in self.sinks.items():
@@ -720,6 +893,8 @@ class VideoOutputs:
                 frame = rgba
             elif k == "mask_mp4":
                 frame = a8
+            elif k == "rgb_mp4":
+                frame = rgb
             else:
                 if a16 is None:
                     a16 = a8.astype(np.uint16)[:, :, None]

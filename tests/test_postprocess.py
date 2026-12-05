@@ -355,9 +355,18 @@ def test_compose_shadow_crop_square(rgb, device):
     assert 20 < below < 200 and out[100, 150, 3] == 255 and out[5, 5, 3] == 0
     cs = PostSettings(crop_to_subject=True, crop_padding_pct=10, refine_foreground=False)
     cr = pp.compose(rgb, a, cs, device)
-    bb = pp.subject_bbox(a)
+    bb = pp.subject_bbox(a, pp.GEOMETRY_ALPHA)
     exp = pp.canvas_box(bb, 300, 200, True, 10)
     assert cr.size == (exp[2] - exp[0], exp[3] - exp[1])
+    # faint haze far to the left (alpha 0.05, e.g. a soft floor shadow kept by the matting model) does not move
+    # the crop or the square's centre off the subject
+    hz = a.copy()
+    hz[90:110, 5:60] = np.maximum(hz[90:110, 5:60], 0.05)
+    sqh = np.asarray(pp.compose(rgb, hz, PostSettings(crop_to_subject=True, square_canvas=True,
+                                                     refine_foreground=False), device))[..., 3]
+    ys, xs = np.nonzero(sqh > 128)
+    side = sqh.shape[0]
+    assert abs((xs.min() + xs.max() + 1) / 2 - side / 2) <= 2 and abs((ys.min() + ys.max() + 1) / 2 - side / 2) <= 2
     sq = pp.compose(rgb, a, PostSettings(square_canvas=True, refine_foreground=False), device)
     assert sq.size == (300, 300)
     sa = np.asarray(sq)[..., 3]

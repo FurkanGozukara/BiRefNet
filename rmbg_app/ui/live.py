@@ -195,6 +195,34 @@ def models_table(models_fn: Callable, download_fn: Callable) -> gr.HTML:
                    server_functions=[models_fn, download_fn], js_on_load=MODELS_JS, apply_default_css=False, padding=False)
 
 
+def video_engine_card_html(engine: str, model_id: str = "", subject: str = "all") -> str:
+    """Card under the video engine choice: what it does, what it needs, download status."""
+    from ..downloader import is_file_ready
+
+    e = catalog.VIDEO_ENGINES.get(engine) or catalog.VIDEO_ENGINES["vrmbg3"]
+    badges = "".join(f'<span class="rm-badge">{html.escape(b)}</span>' for b in e.badges)
+    try:
+        files = catalog.video_files(e.id, "int8", model_id=model_id, subject=subject)
+        missing = [f for f in files if not is_file_ready(f)]
+        size = sum(f.size for f in missing)
+        status = ('<span class="rm-badge teal">Downloaded</span>' if not missing else
+                  f'<span class="rm-badge gray">Downloads {size / 1e9:.2f} GB on first use</span>')
+    except Exception:
+        status = ""
+    blurb = e.blurb
+    if e.id == "frame" and model_id:
+        m = catalog.resolve(model_id)
+        blurb = f"{e.blurb} Now: <b>{html.escape(m.label)}</b> (change it on the ✂ Remove Background tab)."
+    else:
+        blurb = html.escape(blurb)
+    needs = f'<span>Subject: <b>{html.escape(e.subject_note)}</b></span>' if e.subject_note else ""
+    return f"""<div class="rm-model"><div class="rm-model-ico">{e.icon}</div><div>
+<div class="rm-model-name">{html.escape(e.label)} {badges} {status}</div>
+<div class="rm-model-blurb">{blurb}</div>
+<div class="rm-model-facts"><span>Best for: <b>{html.escape(e.best_for)}</b></span>{needs}
+<span>Min VRAM: <b>{e.min_vram_gb:g} GB</b></span></div></div></div>"""
+
+
 def model_card_html(model_id: str, precision_label: str = "") -> str:
     from ..downloader import is_file_ready
 

@@ -817,6 +817,9 @@ def refine_foreground(rgb: Any, alpha: Any, radius: int = 90, device: Any = None
 # ----------------------------------------------------------------------------------------------------------
 # geometry
 # ----------------------------------------------------------------------------------------------------------
+GEOMETRY_ALPHA = 0.2  # alpha that counts as the subject when cropping / centring (compose)
+
+
 def subject_bbox(alpha: Any, thresh: float = 0.01) -> tuple[int, int, int, int] | None:
     """(x0, y0, x1, y1) with exclusive x1/y1 of pixels with alpha > thresh, or None for an empty matte."""
     a = alpha if isinstance(alpha, np.ndarray) and alpha.dtype == np.float32 else as_alpha_float(alpha)
@@ -928,7 +931,12 @@ def _compose_arrays(rgb: Any, alpha: Any, s: PostSettings, device: Any, foregrou
 
     box = (0, 0, w, h)
     if s.crop_to_subject or s.square_canvas:
-        bbox = subject_bbox(ops.numpy(a)) if s.crop_to_subject else None
+        bbox = None
+        if s.crop_to_subject:
+            an = ops.numpy(a)
+            # frame the visible subject: faint alpha that matting models keep (soft floor shadows, haze) would pull
+            # the crop and the square's centre far to one side; smoke-like subjects fall back to any alpha
+            bbox = subject_bbox(an, GEOMETRY_ALPHA) or subject_bbox(an)
         if s.crop_to_subject and bbox is None:
             log.warning("crop_to_subject: the matte is empty; keeping the full image")
         box = canvas_box(bbox, w, h, s.crop_to_subject, s.crop_padding_pct, s.square_canvas)

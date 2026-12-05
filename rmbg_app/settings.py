@@ -29,6 +29,33 @@ VIDEO_OUTPUTS = {
     "Cutout on background image MP4": "cutout_mp4_on_bg_image",
     "PNG sequence": "png_sequence",
 }
+VIDEO_ENGINES = {
+    "VRMBG-3.0 video model (automatic, steady edges)": "vrmbg3",
+    "Image model, frame by frame (the model on the first tab)": "frame",
+    "Matting Anything 2 (any object you pick, finest edges)": "mam2",
+    "CorridorKey (green / blue screen footage)": "corridorkey",
+}
+VIDEO_SUBJECTS = {
+    "Everything in front (automatic)": "all",
+    "Describe it (text)": "text",
+    "Click on it": "clicks",
+}
+CORRIDORKEY_SCREENS = {"Detect automatically": "auto", "Green screen": "green", "Blue screen": "blue"}
+CK_HINTS = {
+    "Automatic (colour key, or the Subject when set)": "auto",
+    "Colour key (classic chroma key)": "chroma",
+    "SAM 3.1 subject (type what to keep)": "subject",
+    "AI matte (the image model of the first tab)": "ai",
+    "My own hint (picture / video / folder)": "file",
+}
+CK_OUTPUTS = {
+    "Cut-out PNG (straight alpha)": "rgba",
+    "Premultiplied PNG (for compositing apps)": "premult",
+    "Alpha matte PNG (16-bit)": "alpha",
+    "Foreground colour PNG (screen removed, no alpha)": "fg",
+    "On a colour or picture (JPG)": "comp",
+    "The hint that was used (PNG)": "hint",
+}
 VRAM_PRESETS = ["Auto", "8 GB", "10 GB", "12 GB", "16 GB", "24 GB", "32 GB+"]
 RMBG3_RESIDENCY = {
     "Auto (from free VRAM)": "auto",
@@ -102,6 +129,67 @@ class AppSettings:
     temporal_smoothing: float = 0.35
     video_bg_color: str = "#00B140"
     video_frame_step: int = 1
+    # video engines (V12)
+    video_engine: str = "vrmbg3"            # vrmbg3 | frame (the image model above) | mam2 | corridorkey
+    video_subject: str = "all"              # all | text | clicks (SAM 3.1 picks and follows the subject)
+    video_subject_text: str = ""            # "person", "the dog", "red car"
+    video_scene_reset: bool = True          # restart temporal memory at scene cuts
+    subject_expand_px: int = 16             # how far a matte may reach outside the tracked subject mask
+    vrmbg3_size: int = 1024                 # VRMBG-3.0 working size
+    mam2_max_size: int = 0                  # MEMatte long side; 0 = from the VRAM preset
+    corridorkey_screen: str = "auto"        # auto | green | blue
+    corridorkey_hint: str = "auto"          # auto (SAM subject when set, else colour key) | chroma | subject | ai | file
+    corridorkey_size: int = 2048            # keyer working size
+    # Green Screen Keyer tab (CorridorKey); the Video tab's CorridorKey engine uses the same keyer settings
+    ck_subject_text: str = "person"         # SAM 3.1 hint: what to keep
+    ck_hint_file: str = ""                  # own hint: picture / video / folder (same names), white = subject
+    ck_tolerance: float = 0.10              # colour-key hint: distance from the screen colour that still counts as screen
+    ck_hint_preset: str = "auto"            # auto (coarse for SAM masks, else soft) | soft | coarse | binary
+    ck_erode_px: int = 0                    # 0 = the preset's value
+    ck_dilate_px: int = 0
+    ck_blur_px: float = 0.0
+    ck_despill: float = 1.0                 # screen colour removed from the edges (0-1)
+    ck_despeckle: bool = True               # drop small specks of alpha in the background
+    ck_despeckle_size: int = 400            # specks smaller than this many pixels
+    ck_refiner: float = 1.0                 # edge refiner strength (1 = trained)
+    ck_solid: float = 1.0                   # source pixels in solid areas (keeps full-resolution texture)
+    ck_outputs: List[str] = field(default_factory=lambda: ["rgba", "comp"])
+    ck_video_outputs: List[str] = field(default_factory=lambda: ["webm_alpha", "greenscreen_mp4"])
+    ck_bg_color: str = "#1F2937"            # composite colour
+    ck_bg_image: str = ""                   # composite picture (optional)
+    # video encoding (processing/encoding.py): codec for the colour MP4 outputs, NVENC falls back to the CPU
+    video_codec: str = "h264"               # h264 | h265 | av1 | h264_nvenc | hevc_nvenc | av1_nvenc
+    video_quality: int = 18                 # CRF (CPU) / CQ (NVENC); lower = better
+    video_preset: str = "fast"              # ultrafast ... veryslow (NVENC p1-p7, SVT-AV1 12-2)
+    video_pix_fmt: str = "yuv420p"          # yuv420p | yuv420p10le | yuv444p | yuv444p10le
+    h265_tune: str = "none"
+    av1_film_grain: int = 0                 # 0-50, SVT-AV1 synthetic grain
+    webm_quality: int = 28                  # transparent WebM (VP9) CRF
+    webm_speed: str = "fast"                # fast | balanced | best
+    prores_profile: str = "4444"            # 4444 | 4444xq
+    audio_codec: str = "auto"               # auto | copy | aac | opus | none
+    audio_bitrate: str = "192k"
+    video_custom_args: str = ""             # custom FFmpeg video arguments for the colour MP4 outputs
+    # images: keep only the subject SAM 3.1 finds ("" = everything the model keeps)
+    image_subject_text: str = ""
+    # SAM 3.1 Studio tab (worker/studio_job.py, processing/sam_fx.py)
+    sam_concepts: str = ""                  # "person, dog, red car": each concept is its own class
+    sam_score: float = 0.5                  # detection confidence threshold
+    sam_max_objects: int = 32
+    sam_min_area: float = 0.0               # % of the frame; smaller detections are dropped
+    sam_detect_every: int = 0               # video: look for new objects every N frames (0 = only the ones found)
+    sam_new_threshold: float = 0.65         # confidence for objects that appear later
+    sam_non_overlap: bool = True            # one object per pixel
+    sam_matte: str = "sam"                  # sam (SAM 3.1 masks) | mam2 (Matting Anything 2 soft alpha of each object)
+    sam_effect: str = "highlight"           # see sam_fx.EFFECTS
+    sam_strength: int = 30                  # blur radius / pixel size / dimming %
+    sam_color: str = "#00FF00"              # silhouette / background colour
+    sam_bg_image: str = ""                  # picture behind the objects (New background)
+    sam_grow_px: int = 0                    # grow (+) or shrink (-) the masks
+    sam_feather_px: int = 0                 # soften mask edges
+    sam_hl_opacity: float = 0.45            # highlight tint
+    sam_hl_items: List[str] = field(default_factory=lambda: ["numbers", "labels", "outline"])
+    sam_exports: List[str] = field(default_factory=lambda: ["effect", "json"])
     # app
     offline_mode: bool = False
     attention: str = "auto"

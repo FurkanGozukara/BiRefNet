@@ -59,6 +59,8 @@ class Runner:
         self.rmbg3 = None
         self.rmbg3_key = None
         self._device = None
+        self.video: Dict[str, object] = {}      # video engines: vrmbg3 | sam3 | mam2 | corridorkey_green | _blue
+        self.video_keys: Dict[str, tuple] = {}
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -101,15 +103,18 @@ class Runner:
         return vram.rmbg3_text_encoder(s.rmbg3_te_precision, s.vram_preset)
 
     def ensure_files(self, job: str, model_id: str, precision: str, te_precision: str = "int8", offline=False):
-        from ..downloader import DownloadCancelled, ensure_files, is_file_ready
-
         if catalog.resolve(model_id).family == "rmbg3" and self.device == "cuda":
             import torch
 
             if torch.cuda.get_device_capability()[0] < 8:
                 raise RuntimeError("RMBG-3.0 needs an NVIDIA GPU with BF16 support (RTX 30-series, A-series or newer). "
                                    "On this GPU use RMBG-2.0 or a BiRefNet model: they run in FP16 and INT8 here.")
-        specs = catalog.files_for(model_id, precision, te_precision)
+        self.ensure_specs(job, catalog.files_for(model_id, precision, te_precision), offline)
+
+    def ensure_specs(self, job: str, specs, offline=False):
+        """Download (resume, SHA-256 verify) the files in ``specs`` that are not ready yet."""
+        from ..downloader import DownloadCancelled, ensure_files, is_file_ready
+
         missing = [sp for sp in specs if not is_file_ready(sp)]
         if not missing:
             return
@@ -208,6 +213,160 @@ class Runner:
             self.rmbg3.warmup(opts)
         return self.rmbg3, opts
 
+    # ------------------------------------------------------------------ video engines (V12)
+    def video_precision(self, s: AppSettings, key: str) -> str:
+        """auto / int8 -> INT8 ConvRot when that model has an INT8 file and the GPU has INT8 kernels; fp16 / bf16
+        -> the model's half precision; fp32 -> fp32; CPU -> fp32."""
+        from ..engines import int8_convrot as q8
+
+        if self.device != "cuda" or s.precision == "fp32":
+            return "fp32"
+        half = catalog.VIDEO_HALF.get(key, "fp16")
+        if s.precision in ("auto", "int8") and catalog.VIDEO_FILES.get(key, {}).get("int8") and q8.int8_supported()[0]:
+            return "int8"
+        return half
+
+    def free_for_video(self, keep: set, s: AppSettings):
+        """Make room for the video engines in ``keep``: below 24 GB unload every other engine; on 24 GB+ unload only
+        RMBG-3.0 (its 8-16 GB transformer) when the card has under 32 GB."""
+        import torch
+
+        tier = vram.effective_tier(s.vram_preset)
+        if self.rmbg3 is not None and tier < 32:
+            self.rmbg3.unload()
+            self.rmbg3, self.rmbg3_key = None, None
+        if tier < 24:
+            if self.birefnet is not None:
+                self.birefnet.unload()
+            for k in [k for k in self.video if k not in keep]:
+                try:
+                    self.video.pop(k).unload()
+                except Exception:
+                    pass
+                self.video_keys.pop(k, None)
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def drop_video(self, key: str):
+        eng = self.video.pop(key, None)
+        self.video_keys.pop(key, None)
+        if eng is not None:
+            try:
+                eng.unload()
+            except Exception:
+                pass
+            gc.collect()
+            try:
+                import torch
+
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+
+    def get_video_engine(self, job: str, key: str, s: AppSettings, precision: Optional[str] = None):
+        """Download (first use), load or reuse one video engine."""
+        precision = precision or self.video_precision(s, key)
+        self.ensure_specs(job, catalog.video_model_files(key, precision), offline=s.offline_mode)
+        paths = catalog.video_paths(key, precision)
+        if not paths:
+            raise RuntimeError(f"{catalog.VIDEO_LABEL.get(key, key)} is not available in this version yet.")
+        lk = (tuple(sorted(paths.items())), precision, int(s.vrmbg3_size) if key == "vrmbg3" else 0,
+              int(s.corridorkey_size) if key.startswith("corridorkey") else 0)
+        if key == "vrmbg3" and self.device == "cuda":
+            # BiRefNet loads turn the process-wide cuDNN search on; for VRMBG-3.0 it gains nothing and its first
+            # frame would pay a 5 GB transient search (dev_work/vrmbg3/REPORT.md)
+            import torch
+
+            torch.backends.cudnn.benchmark = False
+        eng = self.video.get(key)
+        if eng is not None and self.video_keys.get(key) == lk:
+            return eng
+        self.state(job, "load", f"Loading {catalog.VIDEO_LABEL.get(key, key)} ({precision.upper()})", 0.0)
+        log = lambda m: self.log(m, job)  # noqa: E731
+        if key == "vrmbg3":
+            from ..engines.vrmbg3_engine import VRMBG3Engine
+
+            eng = eng or VRMBG3Engine(self.device, log=log)
+            eng.load(paths, precision, size=int(s.vrmbg3_size), cuda_graphs=bool(s.cuda_graphs))
+        elif key == "sam3":
+            from ..engines.sam3.sam3_engine import SAM3Engine
+
+            eng = eng or SAM3Engine(self.device, log=log)
+            eng.load(paths, precision)
+        elif key == "mam2":
+            from ..engines.mam2.engine import MAM2Engine
+
+            eng = eng or MAM2Engine(self.device, log=log)
+            eng.load(paths, precision)
+        elif key.startswith("corridorkey"):
+            from ..engines.corridorkey.engine import CorridorKeyEngine
+
+            if eng is not None:
+                eng.unload()
+            eng = CorridorKeyEngine(self.device, log=log)
+            eng.load(paths, precision, screen=key.rsplit("_", 1)[1], working_size=int(s.corridorkey_size),
+                     cuda_graphs=bool(s.cuda_graphs))
+        else:
+            raise ValueError(f"unknown video engine {key}")
+        self.video[key] = eng
+        self.video_keys[key] = lk
+        return eng
+
+    def keep_subject(self, jid: str, s: AppSettings, rgbs, mattes, text: str):
+        """Image tab "Keep only": limit each matte to what SAM 3.1 finds for ``text`` (every match)."""
+        from .video_job import restrict_to_subject
+
+        sam = self.get_video_engine(jid, "sam3", s)
+        out = []
+        for rgb, m in zip(rgbs, mattes):
+            found = sam.segment_image(rgb, text=text)
+            if not found:
+                self.log(f'[SAM 3.1] no "{text}" found in this image; the matte is kept unchanged', jid)
+                out.append(m)
+                continue
+            mask = found[0]["mask"]
+            for d in found[1:]:
+                mask = np.maximum(mask, d["mask"])
+            out.append(restrict_to_subject(np.asarray(m, np.float32), mask, s.subject_expand_px))
+        return out
+
+    def run_subject(self, job: dict) -> dict:
+        """SAM 3.1 on one frame of a video: what the text or the clicks select, as a numbered overlay."""
+        from ..processing.video import iter_frames
+        from ..ui import subject as subj
+
+        jid = job["id"]
+        s = AppSettings.from_dict(job.get("settings"))
+        extra = job.get("extra") or {}
+        src = job["inputs"][0]
+        idx = max(0, int(extra.get("frame_index") or 0))
+        frame = next(iter(iter_frames(src, start=idx, end=idx + 1)), None)
+        if frame is None:
+            raise RuntimeError(f"Could not read frame {idx} of {Path(src).name}")
+        self.free_for_video({"sam3"}, s)
+        sam = self.get_video_engine(jid, "sam3", s)
+        self.check_cancel()
+        self.state(jid, "process", "Finding the subject with SAM 3.1", 0.5)
+        t0 = time.time()
+        text = (extra.get("text") or "").strip()
+        pts, labels = extra.get("points") or [], extra.get("labels") or []
+        if text:
+            found = sam.segment_image(frame, text=text)
+        elif pts:
+            found = sam.segment_image(frame, points=pts, point_labels=labels)[:1]
+        else:
+            raise RuntimeError("Type what to keep or click the subject first.")
+        disp, scale = subj.display_frame(src, idx)
+        img = subj.overlay_masks(disp, [d["mask"] for d in found], [int(d["obj_id"]) for d in found])
+        if pts:
+            img = subj.draw_points(np.asarray(img), pts, labels, to_display=1.0 / scale)
+        path = subj.save_pick(img, "found")
+        cands = [{"obj_id": int(d["obj_id"]), "score": round(float(d.get("score", 0.0)), 4)} for d in found]
+        self.emit({"t": "item", "job": jid, "index": 1, "total": 1, "input": src, "outputs": {"overlay": path},
+                   "candidates": cands, "seconds": round(time.time() - t0, 2), "model": "sam3"})
+        return {"found": len(found), "frame_index": idx}
+
     def predict(self, engine, opts, pil_images, progress=None):
         """Run the engine; on out-of-memory adapt (smaller batch / fewer resident blocks) and retry."""
         import torch
@@ -255,7 +414,19 @@ class Runner:
             if kind in ("images", "folder"):
                 summary = self.run_images(job)
             elif kind == "video":
-                summary = self.run_video(job)
+                from .video_job import VideoJob
+
+                summary = VideoJob(self, job).run()
+            elif kind == "subject":
+                summary = self.run_subject(job)
+            elif kind in ("sam_find", "sam_run"):
+                from .studio_job import StudioJob
+
+                summary = StudioJob(self, job).run()
+            elif kind in ("ck_preview", "ck_run"):
+                from .keyer_job import KeyerJob
+
+                summary = KeyerJob(self, job).run()
             elif kind == "compare":
                 summary = self.run_compare(job)
             elif kind == "download":
@@ -289,6 +460,8 @@ class Runner:
             self.rmbg3 = None
         if self.birefnet is not None:
             self.birefnet.unload()
+        for k in list(self.video):
+            self.drop_video(k)
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -298,6 +471,12 @@ class Runner:
         s = AppSettings.from_dict(job.get("settings"))
         done = []
         for mid in job.get("models", []):
+            if mid in catalog.VIDEO_FILES:
+                for prec in job.get("precisions") or ["int8"]:
+                    self.check_cancel()
+                    self.ensure_specs(job["id"], catalog.video_model_files(mid, prec), offline=s.offline_mode)
+                    done.append(f"{mid}:{prec}")
+                continue
             m = catalog.resolve(mid)
             for prec in job.get("precisions", [self.resolve_precision(s, m)]):
                 self.check_cancel()
@@ -346,6 +525,7 @@ class Runner:
                     continue
             todo.append(p)
         n = len(todo)
+        keep_text = (s.image_subject_text or "").strip()
         bs = max(1, int(getattr(opts, "batch_size", 1)))
         if model.family == "birefnet":
             chunk = bs
@@ -383,6 +563,8 @@ class Runner:
                         self.state(jid, "process", msg, g, eta, total=n, done=done_n)
 
                 mattes = self.predict(engine, opts, pil, progress=prog)
+                if keep_text:
+                    mattes = self.keep_subject(jid, s, [x[0] for x in loaded], mattes, keep_text)
                 inf_s = (time.time() - t_inf) / max(1, len(batch_paths))
                 for p, (rgb, src_alpha, info), matte in zip(batch_paths, loaded, mattes):
                     self.check_cancel()
@@ -469,96 +651,6 @@ class Runner:
                        "outputs": {"cutout": str(cpath), "mask": str(mpath)}, "seconds": round(sec, 3),
                        "model": m.id, "label": m.label, "precision": prec})
         return {"results": results, "output_dir": str(out_dir)}
-
-    def run_video(self, job: dict) -> dict:
-        from ..processing.postprocess import apply_matte_ops
-        from ..processing.video import TemporalSmoother, VideoOutputs, iter_frames, probe
-
-        jid = job["id"]
-        s = AppSettings.from_dict(job.get("settings"))
-        model = catalog.resolve(job.get("model") or s.model)
-        precision = self.resolve_precision(s, model)
-        post = _post_settings(s)
-        src = job["inputs"][0]
-        info = probe(src)
-        step = max(1, int(s.video_frame_step))
-        total = max(1, (info["frames"] + step - 1) // step)
-        self.ensure_files(jid, model.id, precision, self.te_precision(s), offline=s.offline_mode)
-        engine, opts = self.get_engine(jid, s, model, precision)
-        out_dir = Path(job.get("output_dir") or s.output_dir) / "videos"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        from fractions import Fraction
-
-        fr = info.get("fps_rational")
-        fps = Fraction(str(fr)) if fr else Fraction(float(info["fps"])).limit_denominator(100000)
-        fps = fps / step
-        outs = VideoOutputs(str(out_dir), Path(src).stem, fps, (info["width"], info["height"]),
-                            list(s.video_outputs or ["webm_alpha"]), bg_color=s.video_bg_color,
-                            audio_from=src if step == 1 else None, bg_image=s.bg_image or None,
-                            refine_foreground=post.refine_foreground, device="auto")
-        smoother = TemporalSmoother(strength=float(s.temporal_smoothing)) if s.temporal_smoothing > 0 else None
-        bs = max(1, int(getattr(opts, "batch_size", 1))) if model.family == "birefnet" else 1
-        started = time.time()
-        done = 0
-        buf = []
-        try:
-            def flush():
-                nonlocal done
-                mattes = self.predict(engine, opts, [Image.fromarray(f) for f in buf])
-                for frame, matte in zip(buf, mattes):
-                    a = apply_matte_ops(matte, post, device="auto")
-                    if smoother is not None:
-                        a = smoother(a, frame)
-                    outs.write(frame, a)
-                    done += 1
-                buf.clear()
-                g = done / total
-                el = time.time() - started
-                self.state(jid, "process", f"Frame {done}/{total}", g, el / g * (1 - g) if g > 0 else None,
-                           total=total, done=done)
-
-            import queue as _queue
-            import threading as _threading
-
-            fq: "_queue.Queue" = _queue.Queue(maxsize=16)
-            stop = _threading.Event()
-
-            def _decode():  # decode ahead on a thread while the GPU works
-                try:
-                    for fr in iter_frames(src, step=step):
-                        if stop.is_set():
-                            break
-                        fq.put(fr)
-                finally:
-                    fq.put(None)
-
-            _threading.Thread(target=_decode, daemon=True).start()
-
-            def _frames():
-                while True:
-                    fr = fq.get()
-                    if fr is None:
-                        return
-                    yield fr
-
-            for frame in _frames():
-                if self.cancel.is_set():
-                    stop.set()
-                self.check_cancel()
-                buf.append(frame)
-                if len(buf) >= bs:
-                    flush()
-            if buf:
-                flush()
-            paths = outs.close()
-        except BaseException:
-            outs.abort()
-            raise
-        for kind, pth in paths.items():
-            self.emit({"t": "item", "job": jid, "index": 1, "total": 1, "input": src, "outputs": {kind: pth},
-                       "seconds": 0, "model": model.id})
-        return {"frames": done, "outputs": paths, "fps_processing": round(done / max(1e-6, time.time() - started), 2),
-                "output_dir": str(out_dir)}
 
 
 def _friendly_error(exc: Exception) -> str:

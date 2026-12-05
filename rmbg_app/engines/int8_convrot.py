@@ -194,6 +194,10 @@ class Int8ConvRotLinear(nn.Module):
         else:
             self.bias = None
         self._fallback_w = None
+        # "int8": INT8 tensor-core GEMM with the ConvRot activation quantizer (default); "dequant": the same INT8
+        # weights dequantized once to the compute dtype and a plain GEMM (chosen per layer by autotune_int8_layers
+        # where the activation quantizer costs more than the INT8 GEMM saves)
+        self.mode = "int8"
 
     @classmethod
     def from_linear(cls, lin: nn.Linear, group: int, compute_dtype=torch.float16, **qkw) -> "Int8ConvRotLinear":
@@ -212,7 +216,7 @@ class Int8ConvRotLinear(nn.Module):
         dt = x.dtype if x.dtype in (torch.float16, torch.bfloat16) else self.compute_dtype
         if x.dtype != dt:
             x = x.to(dt)
-        ck = comfy_kitchen_int8_linear() if x.is_cuda else None
+        ck = comfy_kitchen_int8_linear() if x.is_cuda and self.mode == "int8" else None
         if ck is not None:
             try:
                 bias = None if self.bias is None else (self.bias if self.bias.dtype == dt else self.bias.to(dt))
@@ -233,7 +237,7 @@ class Int8ConvRotLinear(nn.Module):
         dt = x.dtype if x.dtype in (torch.float16, torch.bfloat16) else self.compute_dtype
         if x.dtype != dt:
             x = x.to(dt)
-        if x.is_cuda and comfy_kitchen_int8_linear() is not None and self.group == 256:
+        if x.is_cuda and comfy_kitchen_int8_linear() is not None and self.group == 256 and self.mode == "int8":
             try:
                 bias = None if self.bias is None else self.bias.to(dt)
                 return _ck_linear_act_op(x.contiguous(), self.weight, self.weight_scale, bias, int(self.group), act)
@@ -332,6 +336,74 @@ def load_quantized(model: nn.Module, sd: Dict[str, torch.Tensor], compute_dtype=
         if left:
             raise RuntimeError(f"{len(left)} tensors were not in the checkpoint, e.g. {left[:5]}")
     return res
+
+
+@torch.no_grad()
+def autotune_int8_layers(model: nn.Module, run: Callable[[], None], margin: float = 0.97, reps: int = 5,
+                         log: Optional[Callable[[str], None]] = None) -> Dict[str, object]:
+    """Per layer shape: time the INT8 kernel (activation quantizer + INT8 GEMM) against a plain GEMM on the
+    dequantized INT8 weights, at the token count the model really uses (one ``run()`` records the input shapes), and
+    switch a layer to "dequant" when that is faster than ``margin`` x the INT8 time. CUDA only; returns a summary.
+    The INT8 weights stay the source of truth (dequantize() is exact for the stored codes)."""
+    mods = {n: m for n, m in model.named_modules() if isinstance(m, Int8ConvRotLinear)}
+    if not mods or not torch.cuda.is_available() or comfy_kitchen_int8_linear() is None:
+        return {"layers": len(mods), "dequant": 0}
+    shapes, hooks = {}, []
+    for n, m in mods.items():
+        def pre(mod, inp, n=n):
+            x = inp[0]
+            if x.is_cuda and n not in shapes:
+                shapes[n] = (int(x.numel() // x.shape[-1]), x.dtype if x.dtype in (torch.float16, torch.bfloat16)
+                             else mod.compute_dtype)
+        hooks.append(m.register_forward_pre_hook(pre))
+    try:
+        run()
+    finally:
+        for h in hooks:
+            h.remove()
+    for m in mods.values():
+        m.mode = "int8"
+    groups: Dict[tuple, list] = {}
+    for n, (rows, dt) in shapes.items():
+        m = mods[n]
+        groups.setdefault((rows, m.in_features, m.out_features, m.group, dt, m.bias is not None), []).append(n)
+
+    def bench(fn):
+        fn()
+        torch.cuda.synchronize()
+        best = float("inf")
+        for _ in range(reps):
+            a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            a.record()
+            for _ in range(5):
+                fn()
+            b.record()
+            b.synchronize()
+            best = min(best, a.elapsed_time(b) / 5)
+        return best
+
+    result, n_deq = {}, 0
+    for (rows, k, n_out, g, dt, _hb), names in groups.items():
+        m = mods[names[0]]
+        x = torch.randn(rows, k, device=m.weight.device, dtype=dt)
+        w = dequantize(m.weight, m.weight_scale, g, dt)
+        bias = None if m.bias is None else m.bias.to(dt)
+        t8 = bench(lambda: m(x))
+        tq = bench(lambda: F.linear(x, w, bias))
+        use_deq = tq < margin * t8
+        result[f"{rows}x{k}->{n_out}"] = {"int8_ms": round(t8, 4), "dequant_ms": round(tq, 4), "layers": len(names),
+                                         "choice": "dequant" if use_deq else "int8"}
+        if use_deq:
+            for nm in names:
+                mm = mods[nm]
+                mm.mode = "dequant"
+                # filled now, so the first real call (maybe under CUDA-graph capture or torch.compile) only reads it
+                mm._fallback_w = dequantize(mm.weight, mm.weight_scale, mm.group, dt)
+            n_deq += len(names)
+        del w, x
+    if log:
+        log(f"[INT8 ConvRot] autotune: {len(mods) - n_deq} layers on the INT8 kernel, {n_deq} on dequantized weights")
+    return {"layers": len(mods), "dequant": n_deq, "shapes": result}
 
 
 def set_compute_dtype(model: nn.Module, dtype: torch.dtype) -> None:
