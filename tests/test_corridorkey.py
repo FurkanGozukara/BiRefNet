@@ -237,3 +237,18 @@ def test_gpu_smoke_real_weights():
         assert np.array_equal(f_s, f_p) and np.array_equal(a_s, a_p)
     assert time.time() - t0 < 120
     eng.unload()
+
+
+def test_chroma_hint_keeps_dark_clothes_on_a_dull_screen():
+    """A dark, weakly saturated (teal) screen: a black shirt keys as subject, a shadow on the screen stays screen."""
+    from rmbg_app.engines.corridorkey.hints import chroma_hint
+
+    h, w = 240, 320
+    img = np.zeros((h, w, 3), np.uint8)
+    img[:] = (22, 112, 92)                    # dull teal screen (as in a real studio clip)
+    img[:, 230:] = (14, 70, 58)               # the screen in shadow: same hue, darker
+    img[80:200, 100:180] = (16, 20, 18)       # black T-shirt with a little green spill
+    a = chroma_hint(img, "green")
+    assert float(a[100:180, 115:165].mean()) > 0.9, float(a[100:180, 115:165].mean())
+    assert float(a[10:60, 10:80].mean()) < 0.05
+    assert float(a[20:220, 250:310].mean()) < 0.3, float(a[20:220, 250:310].mean())

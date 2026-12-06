@@ -203,6 +203,14 @@ def chroma_hint(rgb: np.ndarray, screen: str = "green", tol: Tuple[float, float]
     lo, hi = tol
     a = np.clip((d - lo) / max(hi - lo, 1e-6), 0, 1)
     a = a * a * (3 - 2 * a)
+    # neutral (grey, black, white) pixels clearly darker or brighter than the screen are subject: on a dark,
+    # weakly saturated screen (teal, log-graded) a black T-shirt sat inside the tolerance band and came out half
+    # transparent. Screen shadows keep the screen's hue, so they are not neutral and stay screen.
+    kc = float(np.hypot(kcb, kcr).max())
+    if kc > 1e-3:
+        neutral = np.clip(1.0 - np.hypot(cb, cr) / (0.45 * kc), 0, 1)
+        apart = np.clip((np.abs(y - ky) - 0.10) / 0.10, 0, 1)
+        a = np.maximum(a, neutral * apart)
     if clean_px is None or clean_px <= 0:
         clean_px = max(1, round(min(im.shape[:2]) * 0.004))
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * clean_px + 1, 2 * clean_px + 1))
