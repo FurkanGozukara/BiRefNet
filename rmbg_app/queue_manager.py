@@ -48,6 +48,7 @@ class QueueManager:
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
+        self.paused = bool(data.get("paused", False))  # a paused queue stays paused after a restart
         for j in data.get("jobs", []):
             if j.get("status") == "running":
                 j["status"] = "queued"  # resume what was running when the app closed
@@ -62,9 +63,10 @@ class QueueManager:
             self._dirty = False
             with self.lock:
                 keep = [dict(j, items=j.get("items", [])[-50:]) for j in self.jobs.values()]
+                paused = self.paused
             try:
                 tmp = STATE_FILE.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"jobs": keep[-300:]}, indent=1), encoding="utf-8")
+                tmp.write_text(json.dumps({"paused": paused, "jobs": keep[-300:]}, indent=1), encoding="utf-8")
                 os.replace(tmp, STATE_FILE)
             except OSError:
                 pass
