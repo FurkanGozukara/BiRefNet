@@ -19,7 +19,7 @@ from PIL import Image
 from .. import presets
 from ..processing import sam_fx as fx
 from . import subject as subj
-from .pickers import folder_field
+from .pickers import folder_field, frame_folders_note
 
 MEDIA_CHOICES = [("Picture", "image"), ("Video", "video"), ("Folder of pictures", "folder")]
 TOOLS = ["✚ Include", "✖ Exclude", "▭ Box", "★ Example box"]
@@ -421,7 +421,7 @@ def refresh_run(j: dict):
         if "frames" in summ:
             info = (f'<div class="rm-result-meta">✅ <b>{summ.get("frames", 0)}</b> frames · <b>{summ.get("objects", 0)}'
                     f'</b> objects ({", ".join(summ.get("labels") or []) or "-"}) at <b>{summ.get("fps_processing", 0)}'
-                    f'</b> frames/s · {summ.get("output_dir", "")}</div>')
+                    f'</b> frames/s · {summ.get("output_dir", "")}{frame_folders_note(items)}</div>')
         else:
             info = (f'<div class="rm-result-meta">✅ <b>{summ.get("pictures", 0)}</b> picture(s) · '
                     f'<b>{summ.get("objects", 0)}</b> objects · {summ.get("output_dir", "")}</div>')

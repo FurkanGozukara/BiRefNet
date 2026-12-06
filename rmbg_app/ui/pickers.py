@@ -96,3 +96,22 @@ def folder_field(label: str, value: str = "", placeholder: str = "", info: Optio
     btn.click(lambda cur: pick_folder(cur, f"Select: {label}"), inputs=[box], outputs=[box], queue=False,
               show_progress="hidden")
     return box
+
+
+def frame_folders_note(items) -> str:
+    """' · PNG frames: <b>name</b> (N files)' for each frame-folder output (PNG sequence) of a job's items.
+
+    "All outputs" lists files only and a browser cannot download a folder, so the result line names the folder
+    (it sits in the output folder the line already shows)."""
+    import html
+
+    notes = []
+    for it in items or []:
+        for p in (it.get("outputs") or {}).values():
+            if p and os.path.isdir(str(p)):
+                try:
+                    n = sum(1 for e in os.scandir(p) if e.is_file())
+                except OSError:
+                    continue
+                notes.append(f' · PNG frames: <b>{html.escape(Path(p).name)}</b> ({n} files)')
+    return "".join(dict.fromkeys(notes))

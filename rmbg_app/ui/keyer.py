@@ -19,7 +19,7 @@ import gradio as gr
 from .. import presets
 
 from ..settings import CK_HINTS, CK_OUTPUTS, CORRIDORKEY_SCREENS, VIDEO_OUTPUTS
-from .pickers import folder_field
+from .pickers import folder_field, frame_folders_note
 
 MEDIA_CHOICES = [("Picture", "image"), ("Video", "video"), ("Folder of pictures", "folder")]
 HINT_CHOICES = list(CK_HINTS.items())
@@ -296,7 +296,8 @@ def refresh_run(j: dict):
     elif j["status"] == "done":
         if "frames" in summ:
             info = (f'<div class="rm-result-meta">✅ <b>{summ.get("frames", 0)}</b> frames at '
-                    f'<b>{summ.get("fps_processing", 0)}</b> frames/s · {summ.get("output_dir", "")}</div>')
+                    f'<b>{summ.get("fps_processing", 0)}</b> frames/s · {summ.get("output_dir", "")}'
+                    f'{frame_folders_note(items)}</div>')
         else:
             extra = f' · <b>{summ["failed"]}</b> failed (see the log)' if summ.get("failed") else ""
             info = (f'<div class="rm-result-meta">✅ <b>{summ.get("pictures", 0)}</b> picture(s){extra} · '

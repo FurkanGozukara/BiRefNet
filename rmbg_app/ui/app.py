@@ -24,7 +24,7 @@ from ..processing import encoding as enc
 from . import live
 from . import keyer, studio
 from . import subject as subj
-from .pickers import folder_field
+from .pickers import folder_field, frame_folders_note
 
 PREVIEW_DIR = Path(os.environ.get("GRADIO_TEMP_DIR") or (Path(TEMP_DIR) / "gradio")) / "previews"  # no cache copy
 PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
@@ -1218,7 +1218,8 @@ def build_ui(qm) -> gr.Blocks:
                 summ = j.get("summary") or {}
                 if j["status"] == "done":
                     outs[7] = (f'<div class="rm-result-meta">✅ <b>{summ.get("frames", 0)}</b> frames at '
-                               f'<b>{summ.get("fps_processing", 0)}</b> frames/s · {summ.get("output_dir", "")}</div>')
+                               f'<b>{summ.get("fps_processing", 0)}</b> frames/s · {summ.get("output_dir", "")}'
+                               f'{frame_folders_note(j.get("items"))}</div>')
                 elif j["status"] == "error":
                     outs[7] = f'<div class="rm-result-meta" style="color:#dc2626"><b>Failed:</b> {j["error"]}</div>'
             j = changed(cmp_jid)
