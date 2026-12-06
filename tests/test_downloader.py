@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import namedtuple
@@ -528,7 +529,8 @@ def test_cli_manifest(server, tmp_path, capsys):
 
 
 # --------------------------------------------------------------------------- real Hugging Face
-LIVE_DIR = r"E:/RMBG_BiRefNet_v1/dev_work/dl_test"
+# kept between runs (the .prev copies); a temp folder works on Windows and Linux alike
+LIVE_DIR = os.environ.get("RMBG_DL_LIVE_DIR") or os.path.join(tempfile.gettempdir(), "rmbg_dl_live_test")
 
 
 def _online() -> bool:
