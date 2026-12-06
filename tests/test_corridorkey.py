@@ -160,7 +160,7 @@ def test_despeckle_removes_small_islands():
     safe = color.despeckle_mask(a, area_px=100, dilation_px=3, blur_px=1)
     out = a * safe
     assert float(out[0, 0, 5:9, 5:9].max()) == 0.0
-    assert float(out[0, 0, 60:140, 60:140].min()) == 1.0
+    assert float(out[0, 0, 60:140, 60:140].min()) > 1.0 - 1e-5  # blur rounding differs by build (0.9999999 on Linux)
 
 
 def test_shape_hint_morphology():

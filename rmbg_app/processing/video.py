@@ -937,6 +937,18 @@ class VideoOutputs:
         for sink in getattr(self, "sinks", {}).values():
             sink.abort()
 
+    def discard(self):
+        """Stop every encoder and take away the video files this writer made (a result that must not be handed
+        back, e.g. an empty matte). Frame folders (PNG sequences) are left as they are."""
+        self.abort()
+        for sink in getattr(self, "sinks", {}).values():
+            f = Path(getattr(sink, "path", "") or "")
+            if f.suffix and f.is_file():
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+
     def __enter__(self):
         return self
 

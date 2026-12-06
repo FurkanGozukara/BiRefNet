@@ -266,7 +266,10 @@ def _abort_response(response) -> None:
     for sock in socks:
         if sock is not None:
             with suppress(Exception):
-                sock.shutdown(socket.SHUT_RDWR)
+                # socket.socket.shutdown, not ssl.SSLSocket.shutdown: the latter first drops the TLS layer, so a
+                # read still in progress returned the encrypted bytes waiting in the kernel buffer as file data
+                # (Linux, 2026-12-06: TLS records inside a resumed model file, SHA-256 mismatch)
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
 
 def _new_session(pool: int = 1) -> requests.Session:
@@ -995,6 +998,10 @@ class _Transfer:
                     if self.abort.is_set():
                         raise _Cancelled()
                     data = raw.read(min(READ_BLOCK, stop - offset - len(buffer)))
+                    if self.abort.is_set():
+                        # the stop is set before any socket is shut, so a read that may have seen the shutdown
+                        # returns after it: never keep those bytes
+                        raise _Cancelled()
                     if not data:
                         break
                     buffer += data
@@ -1123,6 +1130,8 @@ class _Transfer:
                         if self.abort.is_set():
                             raise _Cancelled()
                         data = raw.read(min(READ_BLOCK, size - offset - len(buffer)))
+                        if self.abort.is_set():
+                            raise _Cancelled()  # see _fetch_piece: bytes read after a stop are never kept
                         if not data:
                             break
                         buffer += data

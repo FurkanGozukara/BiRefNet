@@ -638,7 +638,8 @@ class VideoJob:
                     if buf:
                         flush()
             if subject != "all" and engine != "mam2" and done and not seen[0]:
-                # never hand back an empty video as a finished result
+                # never hand back an empty video as a finished result, not even as a partial file
+                outs.discard()
                 what = f'"{s.video_subject_text.strip()}"' if subject == "text" else "the clicked subject"
                 raise RuntimeError(f"SAM 3.1 found {what} on no frame of this video. Try other words (several are "
                                    "fine, separated by commas: person, cup), another frame to pick on, or clicks.")
