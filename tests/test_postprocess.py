@@ -481,3 +481,17 @@ def test_numpy_and_hybrid_cpu_backends_agree(rgb):
         n = np.asarray(pp.compose(rgb, a, cs, "numpy")).astype(int)
         c = np.asarray(pp.compose(rgb, a, cs, "cpu")).astype(int)
         assert np.abs(n - c).max() <= 1, bg
+
+
+def test_side_by_side_shows_an_opaque_background():
+    """Side by side with a white (or any opaque) background shows that background, not the checkerboard."""
+    rgb = np.zeros((40, 60, 3), np.uint8)
+    rgb[:] = (200, 30, 30)
+    alpha = np.zeros((40, 60), np.float32)
+    alpha[10:30, 20:40] = 1.0
+    white = Image.new("RGB", (60, 40), (255, 255, 255))
+    out = np.asarray(pp.make_preview(rgb, alpha, "side_by_side", max_side=None, cutout=white))
+    right = out[:, -60:]
+    assert (right == 255).all()  # the composed white picture, no checker squares
+    checker = np.asarray(pp.make_preview(rgb, alpha, "side_by_side", max_side=None))
+    assert len({tuple(px) for px in checker[0, -60:]}) > 1  # transparent still shows the checkerboard

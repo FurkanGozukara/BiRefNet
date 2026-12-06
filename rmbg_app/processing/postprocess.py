@@ -1028,10 +1028,13 @@ def make_preview(rgb: Any, alpha: Any, mode: str = "checker", max_side: int | No
     rgb_np = as_rgb_uint8(rgb)
     h, w = rgb_np.shape[:2]
     a = as_alpha_float(alpha, (h, w))
-    cut_rgb = None
-    if cutout is not None and cutout.mode == "RGBA" and cutout.size == (w, h):
-        arr = np.asarray(cutout)
-        cut_rgb, a = arr[..., :3], arr[..., 3].astype(np.float32) / 255.0
+    cut_rgb = opaque = None
+    if cutout is not None and cutout.size == (w, h):
+        if cutout.mode == "RGBA":
+            arr = np.asarray(cutout)
+            cut_rgb, a = arr[..., :3], arr[..., 3].astype(np.float32) / 255.0
+        else:  # an opaque background (white, colour, picture, blur) was composed: show it as it is
+            opaque = np.asarray(cutout.convert("RGB"))
     if max_side and max(h, w) > max_side:
         sc = max_side / float(max(h, w))
         nw, nh = max(1, int(round(w * sc))), max(1, int(round(h * sc)))
@@ -1039,6 +1042,8 @@ def make_preview(rgb: Any, alpha: Any, mode: str = "checker", max_side: int | No
         a = cv2.resize(a, (nw, nh), interpolation=cv2.INTER_AREA)
         if cut_rgb is not None:
             cut_rgb = cv2.resize(np.ascontiguousarray(cut_rgb), (nw, nh), interpolation=cv2.INTER_AREA)
+        if opaque is not None:
+            opaque = cv2.resize(np.ascontiguousarray(opaque), (nw, nh), interpolation=cv2.INTER_AREA)
         h, w = nh, nw
     mode = (mode or "checker").lower()
     if mode == "mask":
@@ -1058,6 +1063,8 @@ def make_preview(rgb: Any, alpha: Any, mode: str = "checker", max_side: int | No
     fgf = (cut_rgb.astype(np.float32) / 255.0) if cut_rgb is not None else img
     checker = fgf * a3 + _checker(h, w) * (1.0 - a3)
     checker = (np.clip(checker, 0, 1) * 255 + 0.5).astype(np.uint8)
+    if opaque is not None:
+        checker = opaque
     if mode == "checker":
         return Image.fromarray(checker, "RGB")
     if mode in ("side_by_side", "side-by-side", "sbs"):
