@@ -151,7 +151,7 @@ dmypy.json
 # Pyre type checker
 .pyre/
 
-# SECourses RMBG Pro runtime data
+# SECourses Cutout Studio runtime data
 pretrained_models/
 outputs/
 temp/

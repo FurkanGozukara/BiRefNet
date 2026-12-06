@@ -1,4 +1,4 @@
-"""SECourses RMBG Pro launcher (kept under the old name so existing guides and scripts keep working).
+"""SECourses Cutout Studio launcher (kept under the old name so existing guides and scripts keep working).
 
 Usage: python App_HQ.py [--share] [--server 0.0.0.0] [--port 7860] [--offline] [--allowed_paths a,b] [--no-browser]
 """

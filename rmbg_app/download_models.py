@@ -9,7 +9,7 @@ import sys
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Download SECourses RMBG Pro models (resume + SHA-256 check)")
+    ap = argparse.ArgumentParser(description="Download SECourses Cutout Studio models (resume + SHA-256 check)")
     ap.add_argument("--all", action="store_true", help="download every group without asking")
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--connections", type=int, default=8)

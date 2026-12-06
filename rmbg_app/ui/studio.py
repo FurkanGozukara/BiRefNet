@@ -1,4 +1,4 @@
-"""SAM 3.1 Studio tab: find, follow and use any objects (not only background removal).
+"""Object Studio tab (SAM 3.1): find, follow and use any objects (not only background removal).
 
 Text concepts (each its own class), include / exclude clicks, boxes, an example box ("find more like this"),
 several click objects; numbered preview with tick boxes; effects (highlight, cut out, blur / pixelate for privacy,

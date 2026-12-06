@@ -1,10 +1,20 @@
-# SECourses RMBG Pro (V12)
+# SECourses Cutout Studio V1: AI Background Remover for Pictures and Video
 
-Background removal with **RMBG-3.0** (Bria's 8B image-editing matting model) and the whole **BiRefNet** family
-(RMBG-2.0, BiRefNet General / HR / Dynamic / Matting / Portrait / Lite, Lucida, ToonOut and the paper checkpoints),
-with INT8 ConvRot acceleration, batch folders, video, a persistent job queue and a modern Gradio 6 interface.
-V12 adds the video models **Bria VRMBG-3.0**, **Meta SAM 3.1**, **Matting Anything 2** and **CorridorKey**, a
-**SAM 3.1 Studio** tab and a **Green Screen Keyer** tab.
+**SECourses Cutout Studio** removes backgrounds from pictures and videos, keeps only the objects you choose, keys
+green and blue screens and exports masks and datasets, locally on your own NVIDIA GPU from 8 GB, on Windows and Linux.
+Built for paid work: product photos and videos for online shops, ads and social media reels, YouTube and course
+videos, real estate and car dealer clips, game and anime assets, VFX rotoscoping and AI dataset preparation.
+
+- **Pictures:** Bria **RMBG-3.0** (8B matting model, INT8 ConvRot), RMBG-2.0 and the whole **BiRefNet** family
+  (General, HR, HR Matting, Dynamic, Portrait, Lite, Lucida, ToonOut and more), single pictures or whole folder trees.
+- **Video background removal:** Bria **VRMBG-3.0** (steady edges, no clicks), **Matting Anything 2** (hair-level
+  soft edges), **CorridorKey** (green and blue screen keyer) or any picture model frame by frame; transparent WebM,
+  ProRes 4444, green screen MP4 and mask video, with the original sound.
+- **Object Studio (Meta SAM 3.1):** find any object by words, clicks, a box or an example; keep, count, label, blur
+  or pixelate (faces, number plates), colour splash, spotlight, cut out, new background; masks, COCO and YOLO-seg.
+- A job queue, presets, VRAM presets for 8 to 32 GB cards and models that download themselves (SHA-256 verified).
+
+*Formerly SECourses RMBG Pro (V1 to V12) and the SECourses BiRefNet HR app: same installers, same update path.*
 
 Patreon post, installers and full guide: https://www.patreon.com/posts/121679760
 
@@ -20,7 +30,7 @@ Patreon post, installers and full guide: https://www.patreon.com/posts/121679760
   subject you pick (everything, by text or by clicks and a box). Trim, Try 3 s preview, scene-cut reset, encoding
   options (codec, quality, custom FFmpeg arguments).
 - Video outputs: transparent WebM, ProRes 4444 with alpha, green screen, mask video, PNG frames, original audio kept.
-- SAM 3.1 Studio: find objects by words, clicks, a box or an example; highlight, cut out, remove, blur or pixelate,
+- Object Studio (SAM 3.1): find objects by words, clicks, a box or an example; highlight, cut out, remove, blur or pixelate,
   colour splash, spotlight, new background; Matting Anything 2 soft edges; per-object masks, cut-outs, 16-bit ID
   map, JSON, COCO, YOLO-seg and counts for pictures, folders and videos.
 - Green Screen Keyer (CorridorKey): colour, SAM 3.1 subject, AI matte or your own matte as the hint; despill,

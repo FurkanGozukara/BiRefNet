@@ -1,4 +1,4 @@
-"""Gradio UI of SECourses RMBG Pro."""
+"""Gradio UI of SECourses Cutout Studio."""
 from __future__ import annotations
 
 import hashlib
@@ -101,7 +101,7 @@ def open_folder(path: str):
 def model_line(model_id: str) -> str:
     m = catalog.resolve(model_id)
     return (f'<div class="rm-result-meta"><span>Model: <b>{m.label}</b></span>'
-            f'<span>change it on the ✂ Remove Background tab or with a preset</span></div>')
+            f'<span>change it on the 🖼 Pictures tab or with a preset</span></div>')
 
 
 def quick_from_settings(s: AppSettings) -> str:
@@ -279,7 +279,7 @@ def build_ui(qm) -> gr.Blocks:
         qm.add("download", st, title=f"Download {m.label} ({prec.upper()})", models=[m.id], precisions=[prec], model=m.id)
         return {"ok": True}
 
-    with gr.Blocks(title="SECourses RMBG Pro", fill_width=True) as demo:
+    with gr.Blocks(title="SECourses Cutout Studio: AI Background Remover for Pictures & Video", fill_width=True) as demo:
         st_single_job = gr.State("")
         st_single = gr.State(None)
         st_batch_job = gr.State("")
@@ -298,7 +298,7 @@ def build_ui(qm) -> gr.Blocks:
 
         with gr.Tabs(elem_classes="rm-tabs", elem_id="rm-tabs") as tabs:
             # ======================================================== single image
-            with gr.Tab("✂ Remove Background", id="single"):
+            with gr.Tab("🖼 Pictures", id="single"):
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=5, min_width=380):
                         with gr.Group(elem_classes="rm-card"):
@@ -569,7 +569,7 @@ def build_ui(qm) -> gr.Blocks:
                             video_info = gr.HTML(padding=False)
 
             # ======================================================== SAM 3.1 studio
-            with gr.Tab("🎯 SAM 3.1 Studio", id="studio"):
+            with gr.Tab("🎯 Object Studio", id="studio"):
                 sc = studio.build(S, s0, step)
 
             # ======================================================== green screen keyer
@@ -577,7 +577,7 @@ def build_ui(qm) -> gr.Blocks:
                 kc = keyer.build(S, s0, step)
 
             # ======================================================== compare
-            with gr.Tab("⚖ Compare Models", id="compare"):
+            with gr.Tab("⚖ Compare", id="compare"):
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=4, min_width=360):
                         with gr.Group(elem_classes="rm-card"):
@@ -1384,7 +1384,7 @@ GUIDE_MD = """
 - **BiRefNet Dynamic**: works at each image's own size and aspect ratio.
 - **BiRefNet Lite / Lite 2K**: the fastest, ideal for video and thousands of images.
 - **Lucida**: glass, camouflage, text and logos, illustrations. **ToonOut**: anime and cartoons.
-- Compare any of them on your own image in **Compare Models**.
+- Compare any of them on your own image in the **⚖ Compare** tab.
 
 ## Speed and memory
 - **INT8 ConvRot** halves model memory and runs on INT8 tensor cores; quality stays practically identical to BF16.
@@ -1406,7 +1406,7 @@ GUIDE_MD = """
 4. Outputs: transparent WebM, ProRes 4444 (alpha), green-screen MP4, mask MP4, cutout on an image, or PNG frames, all with the original audio. Temporal memory restarts by itself at scene cuts.
 5. **Encoding** (Output step): the codec of the green-screen, on-image and mask videos (H.264, H.265 with 10-bit, AV1, or the same on an NVIDIA GPU with NVENC, which falls back to the CPU codec by itself when the card or driver cannot), the quality (CRF / CQ, lower = better), preset, pixel format, H.265 tune and AV1 film grain; the transparent WebM quality and speed; ProRes 4444 or 4444 XQ; the audio (automatic, copy the original, AAC, Opus or none, with bitrate). Advanced users can type their own FFmpeg video arguments and test them with **Check arguments**.
 
-## SAM 3.1 Studio
+## Object Studio (SAM 3.1)
 Find, follow and use any objects in a picture, a folder of pictures or a video, not only for background removal.
 1. **What to find:** type **concepts** separated by commas (*person, dog, red car, helmet, license plate*): each one is its own class and every match is found. Or **click** an object (*Include* / *Exclude* parts of it), draw a **Box** around it (two clicks), and press **Next object** to add more objects. An **Example box** around one object finds every object that looks like it (with the concepts, or alone).
 2. **Find** shows everything numbered with its concept and confidence; untick the numbers you do not want. In a video, the objects are followed through the whole clip; *Detection settings → look for new objects every N frames* also adds matching objects that appear later.

@@ -25,8 +25,8 @@ def hero() -> gr.HTML:
   <div class="rm-hero-main">
     <div class="rm-logo">✂</div>
     <div>
-      <div class="rm-title">SECourses RMBG Pro<span class="rm-ver">V{VERSION}</span></div>
-      <div class="rm-sub">RMBG-3.0 · BiRefNet family · video: VRMBG-3.0, SAM 3.1, Matting Anything 2, CorridorKey · INT8 ConvRot · queue</div>
+      <div class="rm-title">SECourses Cutout Studio<span class="rm-ver">V{VERSION}</span></div>
+      <div class="rm-sub">AI background remover · video matting · object studio · green screen keyer</div>
     </div>
   </div>
   <div class="rm-hero-right">
@@ -212,7 +212,7 @@ def video_engine_card_html(engine: str, model_id: str = "", subject: str = "all"
     blurb = e.blurb
     if e.id == "frame" and model_id:
         m = catalog.resolve(model_id)
-        blurb = f"{e.blurb} Now: <b>{html.escape(m.label)}</b> (change it on the ✂ Remove Background tab)."
+        blurb = f"{e.blurb} Now: <b>{html.escape(m.label)}</b> (change it on the 🖼 Pictures tab)."
     else:
         blurb = html.escape(blurb)
     needs = f'<span>Subject: <b>{html.escape(e.subject_note)}</b></span>' if e.subject_note else ""

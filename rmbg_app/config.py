@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-APP_NAME = "SECourses RMBG Pro"
+APP_NAME = "SECourses Cutout Studio"
 APP_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = os.environ.get("RMBG_MODELS_DIR") or str(APP_DIR / "pretrained_models")
 OUTPUTS_DIR = os.environ.get("RMBG_OUTPUTS_DIR") or str(APP_DIR / "outputs")

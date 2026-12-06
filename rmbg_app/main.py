@@ -8,7 +8,7 @@ import warnings
 
 
 def parse_args(argv=None):
-    p = argparse.ArgumentParser(description="SECourses RMBG Pro (RMBG-3.0 + BiRefNet)")
+    p = argparse.ArgumentParser(description="SECourses Cutout Studio (AI background remover for pictures and video)")
     p.add_argument("--share", action="store_true", help="Create a public Gradio link")
     p.add_argument("--server", "--listen", dest="server", default=None, help="Server address, e.g. 0.0.0.0")
     p.add_argument("--port", type=int, default=None, help="Port (default: first free from 7860)")
@@ -54,7 +54,7 @@ def main(argv=None):
                 allowed.append(p)
     except Exception:
         pass
-    print("SECourses RMBG Pro starting… (the GPU worker starts with the first job)", flush=True)
+    print("SECourses Cutout Studio starting… (the GPU worker starts with the first job)", flush=True)
     demo.queue(default_concurrency_limit=4, max_size=256)
     demo.launch(server_name=args.server, server_port=args.port, share=args.share,
                 inbrowser=not args.no_browser, allowed_paths=allowed, theme=build_theme(), css=CSS, head=HEAD,
