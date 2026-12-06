@@ -1331,13 +1331,14 @@ def build_ui(qm) -> gr.Blocks:
             if s is None:
                 raise gr.Error(f"Could not read preset {name}.")
             presets.save_last_selected(name)
-            return [*settings_updates(s), gr.update(value=quick_from_settings(s)),
+            return [gr.update(value=quick_from_settings(s)), *settings_updates(s),
                     f'<div class="rm-info">✅ Loaded <b>{name}</b></div>']
 
-        # a preset changes many preview inputs at once and each one's change event recomposes; one of them could run
-        # with the old background (E-commerce preset: White selected, transparent preview). One recompose after the
-        # load, with every new value in place, is queued last and leaves the right preview.
-        preset_load.click(do_load_preset, inputs=[preset_dd], outputs=[*COMP, bg_quick, preset_status],
+        # The outputs are applied in order and each changed field's change event recomposes the preview with the
+        # values of that moment: with the background radio last, a field's recompose went out with the old background
+        # and could finish last (E-commerce preset: White selected, transparent preview). So the radio comes first,
+        # and one recompose after the load, with every new value in place, is the last word.
+        preset_load.click(do_load_preset, inputs=[preset_dd], outputs=[bg_quick, *COMP, preset_status],
                           show_progress="hidden").then(
             recompose, inputs=pv_inputs, outputs=[slider, meta], show_progress="hidden",
             concurrency_id="recompose", concurrency_limit=1)
