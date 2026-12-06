@@ -1334,8 +1334,13 @@ def build_ui(qm) -> gr.Blocks:
             return [*settings_updates(s), gr.update(value=quick_from_settings(s)),
                     f'<div class="rm-info">✅ Loaded <b>{name}</b></div>']
 
+        # a preset changes many preview inputs at once and each one's change event recomposes; one of them could run
+        # with the old background (E-commerce preset: White selected, transparent preview). One recompose after the
+        # load, with every new value in place, is queued last and leaves the right preview.
         preset_load.click(do_load_preset, inputs=[preset_dd], outputs=[*COMP, bg_quick, preset_status],
-                          show_progress="hidden")
+                          show_progress="hidden").then(
+            recompose, inputs=pv_inputs, outputs=[slider, meta], show_progress="hidden",
+            concurrency_id="recompose", concurrency_limit=1)
 
         def do_save_preset(name, selected, quick, *vals):
             target = (name or "").strip() or (selected if selected and not selected.startswith(presets.BUILTIN_PREFIX) else "")
