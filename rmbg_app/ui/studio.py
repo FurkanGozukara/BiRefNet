@@ -57,7 +57,7 @@ def build(S: dict, s0, step) -> SimpleNamespace:
                 step("1", "Input", "a picture, a video or a folder of pictures")
                 c.media = gr.Radio(MEDIA_CHOICES, value="image", show_label=False, elem_classes="rm-seg")
                 c.img = gr.Image(type="filepath", sources=["upload", "clipboard"], height=280, label="Picture",
-                                 placeholder="## Drop a picture here\nor click to browse · paste with Ctrl+V")
+                                 placeholder="Drop a picture here\nor click to browse · paste with Ctrl+V")
                 c.vid = gr.Video(sources=["upload"], height=280, label="Video", visible=False)
                 with gr.Row(visible=False) as c.vrow:
                     c.start = gr.Number(value=0, label="Start (s)", precision=2, minimum=0, step=0.5)

@@ -53,7 +53,7 @@ new MutationObserver(paint).observe(document.body, { attributes: true, attribute
 
 LIVE_JS = r"""
 const root = element.querySelector('.rm-live-root') || element;
-let busy = false, lastItems = null, timer = null, lastSig = '';
+let busy = false, lastItems = null, timer = null, lastSig = '', confirmTimer = null;
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmtEta = (s) => { if (s == null || !isFinite(s)) return ''; s = Math.max(0, Math.round(s));
   const m = Math.floor(s / 60), r = s % 60; return m ? `${m}m ${r}s left` : `${r}s left`; };
@@ -81,9 +81,13 @@ root.addEventListener('click', async (e) => {
   try { await server.rm_control({ action: act }); } catch (err) {}
   tick(true);
 });
-const tick = async (force) => {
-  if (busy || (!force && document.visibilityState !== 'visible')) return;
+// Results changed: pull them now and once more shortly after (the refresh skips what it already showed), so a
+// trigger lost while the tab was hidden or busy cannot leave a finished result off the page.
+const pull = () => { trigger('click'); clearTimeout(confirmTimer); confirmTimer = setTimeout(() => trigger('click'), 1500); };
+const tick = async () => {
+  if (busy) return;
   busy = true;
+  const hidden = document.visibilityState !== 'visible';
   try {
     const s = await server.rm_snapshot(0);
     window.__rmSnap = s;
@@ -92,8 +96,8 @@ const tick = async (force) => {
     const chip = document.getElementById('rm-gpu-chip');
     if (chip && s.gpu_chip) chip.textContent = '🖥 ' + s.gpu_chip;
     if (lastItems === null) lastItems = s.items_version;
-    else if (s.items_version !== lastItems) { lastItems = s.items_version; trigger('click'); }
-    clearTimeout(timer); timer = setTimeout(tick, s.current ? 600 : 2000);
+    else if (s.items_version !== lastItems) { lastItems = s.items_version; pull(); }
+    clearTimeout(timer); timer = setTimeout(tick, hidden ? 5000 : (s.current ? 600 : 2000));
   } catch (e) { clearTimeout(timer); timer = setTimeout(tick, 2500); }
   finally { busy = false; }
 };

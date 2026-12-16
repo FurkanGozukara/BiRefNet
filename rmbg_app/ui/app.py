@@ -305,7 +305,7 @@ def build_ui(qm) -> gr.Blocks:
                             step("1", "Image", "drop, paste (Ctrl+V), webcam or URL")
                             inp = gr.Image(type="filepath", sources=["upload", "clipboard", "webcam"], height=400,
                                            label="Input image", show_label=False, elem_classes="rm-checker",
-                                           placeholder="## Drop a picture here\nor click to browse · paste with Ctrl+V · webcam · URL below")
+                                           placeholder="Drop a picture here\nor click to browse · paste with Ctrl+V · webcam · URL below")
                             with gr.Row():
                                 url = gr.Textbox(label="Image URL", placeholder="…or paste an image URL (https://…)", show_label=False,
                                                  scale=5, container=False)
@@ -584,7 +584,7 @@ def build_ui(qm) -> gr.Blocks:
                         with gr.Group(elem_classes="rm-card"):
                             step("1", "Image")
                             cmp_in = gr.Image(type="filepath", sources=["upload", "clipboard"], height=330,
-                                              show_label=False, placeholder="## Drop a picture here\nor click to browse · paste with Ctrl+V")
+                                              show_label=False, placeholder="Drop a picture here\nor click to browse · paste with Ctrl+V")
                             step("2", "Models", "each runs on the same image")
                             cmp_models = gr.CheckboxGroup(MODEL_CHOICES, value=COMPARE_DEFAULT, label="Models to compare", show_label=False)
                         cmp_run = gr.Button("⚖ Compare", variant="primary", elem_classes="rm-go")
@@ -730,9 +730,10 @@ def build_ui(qm) -> gr.Blocks:
                 raise gr.Error("Pick a background image below first, or choose another background.")
             presets.save_last_used(s)
             m = catalog.resolve(s.model)
+            starts_now = front and not qm.running_id  # read before add(): add() may start the job at once
             jid = qm.add("images", s.to_dict(), title=f"{m.label}: {Path(img).name}", inputs=[img], front=front,
                          model=m.id)
-            msg = ("Started" if front and not qm.running_id else "Queued") + f" · {m.label}"
+            msg = ("Started" if starts_now else "Queued") + f" · {m.label}"
             return jid, f'<div class="rm-result-meta"><b>⏳ {msg}</b> — the result appears here when it is ready.</div>'
 
         run_btn.click(lambda *a: submit_single(True, *a), inputs=[inp, bg_quick, *COMP],
