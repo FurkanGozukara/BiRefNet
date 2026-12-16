@@ -159,6 +159,22 @@
     "sha256": "ec7e20681963e69db66a6efa445c01047fe9689c88feff43a2f64838a39d96f9",
     "size": 199444008
   },
+  "gemx/gemx_motion_native77_fp16.safetensors": {
+    "sha256": "daa3658cfa482ad7152d2a422c0c690537cee6d7c66e52d0ae893c3cb479503e",
+    "size": 86711440
+  },
+  "gemx/gemx_pose_body_fp16.safetensors": {
+    "sha256": "871dd6f665ebbfba96f0896e3d01577f321274b11dd8ea62b247203c05770dff",
+    "size": 1761430466
+  },
+  "gemx/gemx_vitpose77_fp16.safetensors": {
+    "sha256": "5c0005c270463d200300f1867caa49cbe633d936497442b8cc43287e191f6daf",
+    "size": 1693936298
+  },
+  "gemx/soma_mid.safetensors": {
+    "sha256": "98a3b0808830125cb27c8c56208be76205d223628f3f95a826ee34172a5f74c3",
+    "size": 52824372
+  },
   "mam2/mam2_main_bf16.safetensors": {
     "sha256": "deb657e80bd82870ce9b00c7ef0f9218284df00910cb1323fa18176878c5bda0",
     "size": 450340148
@@ -166,6 +182,10 @@
   "mam2/mam2_matter_bf16.safetensors": {
     "sha256": "f20ca1677296d6712d88eb51ba135caafc469032d504c37b46b79bf5c66810b9",
     "size": 58687362
+  },
+  "mocap/face/face_landmarker.task": {
+    "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+    "size": 3758596
   },
   "rmbg3/config/processor/chat_template.jinja": {
     "sha256": "3636d0f0bd6bef02654cdffdc447b79cb2cef8ab02cc75267345946291a489e4",

@@ -26,7 +26,7 @@ def hero() -> gr.HTML:
     <div class="rm-logo">✂</div>
     <div>
       <div class="rm-title">SECourses Cutout Studio<span class="rm-ver">V{VERSION}</span></div>
-      <div class="rm-sub">AI background remover · video matting · object studio · green screen keyer</div>
+      <div class="rm-sub">AI background remover · video matting · object studio · green screen keyer · motion capture</div>
     </div>
   </div>
   <div class="rm-hero-right">

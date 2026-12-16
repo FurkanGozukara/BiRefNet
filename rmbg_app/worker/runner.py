@@ -388,6 +388,11 @@ class Runner:
 
             eng = eng or MAM2Engine(self.device, log=log)
             eng.load(paths, precision)
+        elif key == "gemx":
+            from ..engines.gemx.engine import GemxEngine
+
+            eng = eng or GemxEngine(self.device, log=log)
+            eng.load(paths, precision=precision)
         elif key.startswith("corridorkey"):
             from ..engines.corridorkey.engine import CorridorKeyEngine
 
@@ -521,6 +526,10 @@ class Runner:
                 from .keyer_job import KeyerJob
 
                 summary = KeyerJob(self, job).run()
+            elif kind == "mocap":
+                from .mocap_job import MocapJob
+
+                summary = MocapJob(self, job).run()
             elif kind == "compare":
                 summary = self.run_compare(job)
             elif kind == "download":

@@ -190,6 +190,25 @@ class AppSettings:
     sam_hl_opacity: float = 0.45            # highlight tint
     sam_hl_items: List[str] = field(default_factory=lambda: ["numbers", "labels", "outline"])
     sam_exports: List[str] = field(default_factory=lambda: ["effect", "json"])
+    # Motion Capture tab (worker/mocap_job.py, rmbg_app/mocap): video of people -> SOMA skeleton animation
+    mc_engine: str = "gemx"                 # gemx (body + fingers, fixed camera)
+    mc_people_text: str = "person"          # SAM 3.1 finds who to capture ("the man on the left", "person")
+    mc_max_people: int = 1                  # largest N people (one animation each)
+    mc_smoothing: str = "normal"            # off | weak | normal | strong
+    mc_finger_smoothing: bool = True
+    mc_floor: str = "auto"                  # auto (feet on y = 0) | off
+    mc_foot_lock: bool = True               # contact cleanup: pin feet in stance, stop sliding (mocap/correction)
+    mc_hand_lock: bool = False              # contact cleanup: pin palms that touch the floor
+    mc_stay_in_place: bool = False          # contact cleanup: no horizontal drift while a foot is planted
+    mc_lock_strength: str = "normal"        # weak | normal | strong
+    mc_flat_ground: bool = True             # one floor plane (off: stairs / several levels)
+    mc_origin: bool = False                 # start the animation at the origin (x = z = 0)
+    mc_rest_pose: str = "native"            # FBX rest pose: native | t | a
+    mc_rest_frame: bool = False             # add the rest pose as frame 0 (some retargeters want it)
+    mc_fps: float = 30.0                    # animation frame rate of the exports
+    mc_outputs: List[str] = field(default_factory=lambda: ["fbx", "bvh", "glb", "preview"])
+    mc_preview_mode: str = "side_by_side"   # side_by_side | overlay
+    mc_mesh: bool = True                    # SOMA body surface in the preview, GLB and FBX
     # app
     offline_mode: bool = False
     attention: str = "auto"

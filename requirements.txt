@@ -24,6 +24,7 @@ numpy
 pillow
 pillow-heif
 opencv-python
+scipy
 requests
 tqdm
 av

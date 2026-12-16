@@ -1,0 +1,194 @@
+"""Motion Capture tab: a video of people -> skeleton animation (SOMA 77 joints: body and fingers) for Blender, Maya,
+Unity and Unreal, with an animated 3D view in the browser.
+
+Who to capture is found and followed by SAM 3.1 (a text such as "person" or "the man on the left"; the N largest
+matches get one animation each). The engine (GEM-X) reconstructs world motion for a fixed camera; then optional
+smoothing, the feet put on the floor and the frame rate of the exports. Outputs: FBX (Blender / Maya / Unity), BVH,
+Unreal Engine 5 Manny / Quinn FBX (retargeted to the stock mannequin), an animated GLB (shown here in 3D), a preview
+video (skeleton and body over the source, beside a 3D side view) and the motion data (.npz). GPU work:
+worker/mocap_job.py; exporters: rmbg_app/mocap.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import gradio as gr
+
+from .. import presets
+
+ENGINE_CHOICES = [("GEM-X · body + fingers, fixed camera", "gemx")]
+SMOOTHING_CHOICES = [("Off", "off"), ("Weak", "weak"), ("Normal", "normal"), ("Strong", "strong")]
+FLOOR_CHOICES = [("Feet on the floor", "auto"), ("As estimated", "off")]
+REST_CHOICES = [("SOMA bind pose", "native"), ("T-pose", "t"), ("A-pose", "a")]
+FPS_CHOICES = [("24", 24.0), ("25", 25.0), ("30 (captured)", 30.0), ("50", 50.0), ("60", 60.0)]
+OUT_CHOICES = [("FBX · Blender / Maya / Unity", "fbx"), ("BVH", "bvh"), ("Unreal Engine 5 · Manny", "ue5_manny"),
+               ("Unreal Engine 5 · Quinn", "ue5_quinn"), ("Animated GLB (3D view)", "glb"),
+               ("Face expressions · ARKit 52 (Live Link CSV)", "face_csv"), ("Preview video", "preview"),
+               ("Motion data (.npz)", "npz")]
+STRENGTH_CHOICES = [("Weak", "weak"), ("Normal", "normal"), ("Strong", "strong")]
+PREVIEW_CHOICES = [("Overlay | 3D side view", "side_by_side"), ("Overlay only", "overlay")]
+PREVIEW_SECONDS = 3.0
+MIN_SECONDS = 1.0  # the engine needs a few frames of motion
+
+
+def info_html(text: str, error: bool = False) -> str:
+    style = ' style="color:#dc2626"' if error else ""
+    return f'<div class="rm-info"{style}>{text}</div>'
+
+
+def build(S: dict, s0, step) -> SimpleNamespace:
+    c = SimpleNamespace()
+    with gr.Row(equal_height=False):
+        with gr.Column(scale=5, min_width=380):
+            with gr.Group(elem_classes="rm-card"):
+                step("1", "Video", "a fixed camera works best · up to 60 s")
+                c.vid = gr.Video(sources=["upload"], height=260, label="Video")
+                c.meta = gr.HTML(info_html("Upload a clip: its length, size and frame rate show here."), padding=False)
+                with gr.Row():
+                    c.start = gr.Number(value=0, label="Start (s)", precision=2, minimum=0, step=0.5)
+                    c.end = gr.Number(value=0, label="End (s, 0 = to the end)", precision=2, minimum=0, step=0.5)
+            with gr.Group(elem_classes="rm-card"):
+                step("2", "Who", "SAM 3.1 finds and follows them")
+                S["mc_people_text"] = gr.Textbox(value=s0.mc_people_text, label="Who to capture",
+                                                 placeholder="person · the man on the left · the dancer",
+                                                 info="Describe the person; every match is followed through the clip")
+                S["mc_max_people"] = gr.Slider(1, 4, value=s0.mc_max_people, step=1, label="People",
+                                               info="The largest N matches, one animation each")
+            with gr.Group(elem_classes="rm-card"):
+                step("3", "Motion")
+                S["mc_engine"] = gr.Radio(ENGINE_CHOICES, value=s0.mc_engine, label="Engine")
+                S["mc_smoothing"] = gr.Radio(SMOOTHING_CHOICES, value=s0.mc_smoothing, label="Smoothing",
+                                             info="Removes jitter; Strong also softens fast moves")
+                with gr.Row():
+                    S["mc_finger_smoothing"] = gr.Checkbox(value=s0.mc_finger_smoothing, label="Smooth fingers")
+                    S["mc_origin"] = gr.Checkbox(value=s0.mc_origin, label="Start at the origin",
+                                                 info="Moves the first position to x = z = 0")
+                with gr.Row():
+                    S["mc_floor"] = gr.Radio(FLOOR_CHOICES, value=s0.mc_floor, label="Height")
+                    S["mc_fps"] = gr.Dropdown(FPS_CHOICES, value=float(s0.mc_fps), label="Frame rate of the exports")
+                with gr.Accordion("Contact cleanup · feet and hands", open=False):
+                    with gr.Row():
+                        S["mc_foot_lock"] = gr.Checkbox(value=s0.mc_foot_lock, label="Foot lock",
+                                                        info="Planted feet stay put: no sliding or floating")
+                        S["mc_hand_lock"] = gr.Checkbox(value=s0.mc_hand_lock, label="Palm lock",
+                                                        info="Hands on the floor stay put (crawls, push-ups)")
+                    with gr.Row():
+                        S["mc_stay_in_place"] = gr.Checkbox(value=s0.mc_stay_in_place, label="No drift",
+                                                            info="Removes sideways creep while a foot is planted")
+                        S["mc_flat_ground"] = gr.Checkbox(value=s0.mc_flat_ground, label="Flat floor",
+                                                          info="Off for stairs and steps: each stance keeps its "
+                                                               "own height")
+                    S["mc_lock_strength"] = gr.Radio(STRENGTH_CHOICES, value=s0.mc_lock_strength,
+                                                     label="Lock strength")
+            with gr.Group(elem_classes="rm-card"):
+                step("4", "Save")
+                S["mc_outputs"] = gr.CheckboxGroup(OUT_CHOICES, value=s0.mc_outputs, label="Outputs")
+                with gr.Row():
+                    S["mc_rest_pose"] = gr.Radio(REST_CHOICES, value=s0.mc_rest_pose, label="FBX rest pose")
+                    S["mc_rest_frame"] = gr.Checkbox(value=s0.mc_rest_frame, label="Rest pose as frame 0",
+                                                     info="For retargeters that read the bind pose from the first frame")
+                with gr.Row():
+                    S["mc_preview_mode"] = gr.Radio(PREVIEW_CHOICES, value=s0.mc_preview_mode, label="Preview video")
+                    S["mc_mesh"] = gr.Checkbox(value=s0.mc_mesh, label="Body surface",
+                                               info="Draw the body in the preview, GLB and FBX")
+            with gr.Row():
+                c.run = gr.Button("🕺 Capture Motion", variant="primary", elem_classes="rm-go", scale=3, min_width=180)
+                c.try3 = gr.Button("⏱ Try 3 s", elem_classes="rm-sec", scale=1, min_width=110)
+                c.add = gr.Button("➕ Add to Queue", elem_classes="rm-sec", scale=1, min_width=190)
+        with gr.Column(scale=6, min_width=420):
+            with gr.Group(elem_classes="rm-card"):
+                step("5", "Result", "drag to orbit · scroll to zoom")
+                c.model3d = gr.Model3D(label="Animated skeleton", height=420, interactive=False,
+                                       clear_color=(0.06, 0.07, 0.1, 1.0), zoom_speed=0.5, pan_speed=0.5,
+                                       camera_position=(None, 75, 4.0))
+                c.out_vid = gr.Video(label="Preview", interactive=False, height=320, autoplay=True, loop=True)
+                c.files = gr.File(label="All outputs", file_count="multiple", interactive=False)
+                c.result = gr.HTML(info_html("Upload a clip, say who to capture and press <b>Capture Motion</b>. "
+                                             "<b>Try 3 s</b> checks the person and the settings first."),
+                                   padding=False)
+    return c
+
+
+def wire(c: SimpleNamespace, S: dict, qm, collect, COMP: list, st_run, vinfo):
+    hidden = dict(show_progress="hidden")
+
+    def vid_loaded(vid):
+        if not vid:
+            return info_html("Upload a clip: its length, size and frame rate show here.")
+        try:
+            info = vinfo(vid)
+        except Exception as exc:
+            return info_html(f"Could not read this video: {exc}", True)
+        dur = float(info.get("duration") or 0)
+        return info_html(f'{info.get("width")}×{info.get("height")} · {float(info.get("fps") or 0):.3g} fps · '
+                         f'{dur:.1f} s')
+
+    c.vid.change(vid_loaded, inputs=[c.vid], outputs=[c.meta], **hidden)
+
+    def submit(front: bool, try3: bool, vid, t0, t1, *vals):
+        s = collect(vals)
+        if not vid:
+            raise gr.Error("Upload a video first.")
+        if not s.mc_people_text.strip():
+            raise gr.Error("Type who to capture (Who), for example: person.")
+        if not s.mc_outputs:
+            raise gr.Error("Tick at least one output (Save).")
+        t0, t1 = float(t0 or 0), float(t1 or 0)
+        if t1 and t1 <= t0:
+            raise gr.Error("The end time must be after the start time (0 = to the end).")
+        if try3:
+            t1 = t0 + PREVIEW_SECONDS if not t1 else min(t1, t0 + PREVIEW_SECONDS)
+        if t1 and t1 - t0 < MIN_SECONDS:
+            raise gr.Error(f"Pick at least {MIN_SECONDS:g} s of video.")
+        presets.save_last_used(s)
+        starts_now = front and not qm.running_id  # read before add(): add() may start the job at once
+        extra = {"start_s": t0, "end_s": t1, "preview": try3}
+        title = f"{'Try 3 s · ' if try3 else ''}Motion capture: {Path(vid).name}"
+        jid = qm.add("mocap", s.to_dict(), title=title, inputs=[vid], front=front, model=s.mc_engine, extra=extra)
+        if not front:
+            gr.Info("Added to the queue")
+        msg = "▶ Started" if starts_now else "⏳ Queued"
+        return jid, None, None, f'<div class="rm-result-meta"><b>{msg}</b> — progress shows in the bar above.</div>'
+
+    RUN_IN = [c.vid, c.start, c.end, *COMP]
+    OUT = [st_run, c.model3d, c.out_vid, c.result]
+    c.run.click(lambda *a: submit(True, False, *a), inputs=RUN_IN, outputs=OUT, **hidden)
+    c.try3.click(lambda *a: submit(True, True, *a), inputs=RUN_IN, outputs=OUT, **hidden)
+    c.add.click(lambda *a: submit(False, False, *a), inputs=RUN_IN, outputs=OUT, **hidden)
+
+
+# ------------------------------------------------------------------------------------------------ refresh
+def refresh_run(j: dict):
+    """-> (3D model, preview video, files, info) for a mocap job."""
+    items = j.get("items") or []
+    paths = []
+    for it in items:
+        for p in (it.get("outputs") or {}).values():
+            if p and os.path.isfile(str(p)) and p not in paths:
+                paths.append(p)
+    glb = next((p for p in paths if str(p).lower().endswith(".glb")), None)
+    vid = next((p for p in paths if str(p).lower().endswith(".mp4")), None)
+    summ = j.get("summary") or {}
+    if j["status"] == "error":
+        info = info_html(f"<b>Failed:</b> {j['error']}", True)
+    elif j["status"] == "cancelled":
+        info = info_html("Cancelled.")
+    elif j["status"] == "done":
+        people = summ.get("people") or []
+        who = " · ".join(f'person {p["person"]}: <b>{p["frames"]}</b> frames' for p in people)
+        info = (f'<div class="rm-result-meta">✅ <b>{len(people)}</b> animation(s) · {who} · '
+                f'<b>{summ.get("fps", 30):g}</b> fps · {summ.get("seconds_total", summ.get("seconds", ""))} s · '
+                f'{summ.get("output_dir", "")}</div>')
+        if summ.get("notes"):
+            info += info_html(" · ".join(summ["notes"]))
+    else:
+        info = f'<div class="rm-result-meta"><b>{len(items)}</b> done · {j.get("msg", "")}</div>'
+    model = gr.skip()
+    if glb:
+        # start where the video camera stood, from a distance that fits every person's whole motion
+        view = summ.get("view") or [None, 75, 4.0]
+        # numbers only: a numpy float reaches the browser as a string and the viewer then shows nothing
+        model = gr.update(value=glb, camera_position=tuple(None if x is None else float(x) for x in view))
+    return (model, vid if vid else gr.skip(), paths[-200:] or gr.skip(), info)

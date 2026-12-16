@@ -22,7 +22,7 @@ from ..settings import (AppSettings, BACKGROUNDS, OUTPUT_FORMATS, PRECISIONS, RE
                         RMBG3_RESIDENCY, VIDEO_ENGINES, VIDEO_OUTPUTS, VIDEO_SUBJECTS, VRAM_PRESETS)
 from ..processing import encoding as enc
 from . import live
-from . import keyer, studio
+from . import keyer, mocap, studio
 from . import subject as subj
 from .pickers import folder_field, frame_folders_note
 
@@ -290,6 +290,7 @@ def build_ui(qm) -> gr.Blocks:
         st_sam_job = gr.State("")
         st_ck_prev_job = gr.State("")
         st_ck_job = gr.State("")
+        st_mc_job = gr.State("")
         st_pick = gr.State({"frame": 0, "points": [], "labels": [], "scale": 1.0, "keep": None})
         st_seen = gr.State({})
 
@@ -576,6 +577,10 @@ def build_ui(qm) -> gr.Blocks:
             # ======================================================== green screen keyer
             with gr.Tab("🟩 Green Screen Keyer", id="keyer"):
                 kc = keyer.build(S, s0, step)
+
+            # ======================================================== motion capture
+            with gr.Tab("🕺 Motion Capture", id="mocap"):
+                mc = mocap.build(S, s0, step)
 
             # ======================================================== compare
             with gr.Tab("⚖ Compare", id="compare"):
@@ -1097,6 +1102,7 @@ def build_ui(qm) -> gr.Blocks:
 
         studio.wire(sc, S, qm, collect, COMP, st_sam_find_job, st_sam_job, _vinfo)
         keyer.wire(kc, S, qm, collect, COMP, st_ck_prev_job, st_ck_job, _vinfo)
+        mocap.wire(mc, S, qm, collect, COMP, st_mc_job, _vinfo)
 
         # ---------------------------------------------------------------- compare
         def submit_compare(img, models_sel, quick, *vals):
@@ -1126,13 +1132,13 @@ def build_ui(qm) -> gr.Blocks:
                            queue=False)
 
         # ---------------------------------------------------------------- results refresh (fired by the poller)
-        def refresh(single_jid, batch_jid, video_jid, cmp_jid, subject_jid, sam_find_jid, sam_jid, ck_prev_jid, ck_jid,
+        def refresh(single_jid, batch_jid, video_jid, cmp_jid, subject_jid, sam_find_jid, sam_jid, ck_prev_jid, ck_jid, mc_jid,
                     seen, display_images, current_model):
             seen = dict(seen or {})
             # slider, meta, st_single, batch_gallery, batch_info, video_out, video_files, video_info, cmp_gallery,
             # cmp_info, model_card, pick_img, pick_keep, pick_info, studio: pick, keep, info, out_img, out_vid, files,
             # result, keyer: out_img, out_vid, files, result (the preview fills out_img and result)
-            outs = [gr.skip()] * 25
+            outs = [gr.skip()] * 29
             finished = False
 
             def changed(jid):
@@ -1268,6 +1274,9 @@ def build_ui(qm) -> gr.Blocks:
             j = changed(ck_jid)
             if j:
                 outs[21:25] = keyer.refresh_run(j)
+            j = changed(mc_jid)
+            if j:
+                outs[25:29] = mocap.refresh_run(j)
             if finished and current_model:
                 try:
                     outs[10] = live.model_card_html(current_model)
@@ -1276,12 +1285,12 @@ def build_ui(qm) -> gr.Blocks:
             return (*outs, seen)
 
         live_html.click(refresh, inputs=[st_single_job, st_batch_job, st_video_job, st_compare_job, st_subject_job,
-                                         st_sam_find_job, st_sam_job, st_ck_prev_job, st_ck_job, st_seen,
+                                         st_sam_find_job, st_sam_job, st_ck_prev_job, st_ck_job, st_mc_job, st_seen,
                                          S["display_images"], S["model"]],
                         outputs=[slider, meta, st_single, batch_gallery, batch_info, video_out, video_files, video_info,
                                  cmp_gallery, cmp_info, model_card, pick_img, pick_keep, pick_info, sc.pick, sc.keep,
                                  sc.info, sc.out_img, sc.out_vid, sc.files, sc.result, kc.out_img, kc.out_vid,
-                                 kc.files, kc.result, st_seen],
+                                 kc.files, kc.result, mc.model3d, mc.out_vid, mc.files, mc.result, st_seen],
                         show_progress="hidden", concurrency_id="refresh", concurrency_limit=1,
                         trigger_mode="always_last")
 
@@ -1429,6 +1438,15 @@ CorridorKey for green-screen and blue-screen footage: a picture, a folder of pic
 3. **Keyer:** working size (2048 = trained size), how much screen spill to remove from hair and edges, the edge refiner strength, speck removal, and *Keep source texture* (original pixels inside the subject, clean keyed colour on the edges).
 4. **Preview frame** keys one picture or video frame and shows source, hint, alpha and result side by side: tune, preview again, then press **Key**.
 5. **Save:** cut-out PNG, premultiplied PNG, 16-bit alpha, the foreground colour, a composite on your colour or picture, and the hint; videos: transparent WebM, ProRes 4444, MP4 on a colour or picture, alpha matte MP4 and PNG sequences, with the Video tab's encoding settings and audio.
+
+## Motion Capture
+Turns a video of people into a skeleton animation (77 joints: body and fingers) for Blender, Maya, Unity and Unreal Engine. A fixed camera works best; up to 60 s per run (set Start and End for longer clips).
+1. **Video:** upload a clip; Start and End pick the part to capture.
+2. **Who:** describe the person (*person*, *the man on the left*, *the dancer*). SAM 3.1 finds and follows every match; **People** keeps the largest N, one animation each.
+3. **Motion:** **GEM-X** reconstructs the motion in 3D. *Smoothing* removes jitter (Strong also softens fast moves); *Smooth fingers*; *Feet on the floor* puts the lowest point of the body on the ground; *Start at the origin* moves the first position to the centre; the export frame rate (captured at 30 fps). **Contact cleanup:** *Foot lock* keeps planted feet still (no sliding or floating), *Palm lock* does the same for hands on the floor, *No drift* removes sideways creep during contacts, *Flat floor* off suits stairs and steps.
+4. **Save:** FBX for Blender / Maya / Unity (rest pose: SOMA bind, T-pose or A-pose; optional rest pose as frame 0 for retargeters), BVH, **Unreal Engine 5 Manny / Quinn** FBX (already retargeted to the stock mannequin skeleton), an animated GLB, **face expressions** (ARKit 52 blendshapes as a Live Link Face CSV, one per person), a preview video (skeleton and body over the source, beside a 3D side view) and the raw motion data (.npz).
+5. **Result:** the animated GLB plays in the 3D view (drag to orbit, scroll to zoom) next to the preview video. **Try 3 s** captures 3 seconds first to check the person and the settings.
+- Blender: import FBX with *Automatic Bone Orientation* off, or BVH with Scale 1, Forward -Z, Up Y.
 
 ## Your own models
 - Put your own BiRefNet checkpoints (`.safetensors`, `.pth`, `.pt`, `.bin`, for example a fine-tune) in `pretrained_models/custom`, then click **Models → Rescan custom models**.

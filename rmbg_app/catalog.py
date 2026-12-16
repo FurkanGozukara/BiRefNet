@@ -193,6 +193,10 @@ VIDEO_FILES: Dict[str, Dict[str, List[str]]] = {
     "mam2": {"int8": [], "fp16": ["mam2/mam2_main_bf16.safetensors", "mam2/mam2_matter_bf16.safetensors"]},
     "corridorkey_green": {"int8": [], "fp16": ["corridorkey/corridorkey_green_fp16.safetensors"]},
     "corridorkey_blue": {"int8": [], "fp16": ["corridorkey/corridorkey_blue_fp16.safetensors"]},
+    # Motion Capture (engines/gemx): two ViT-H image models (half precision), the motion network and the SOMA body
+    # (FP16 files serve fp16/bf16/fp32; INT8 was slower and less accurate: dev_work/mocap_gemx/REPORT.md)
+    "gemx": {"int8": [], "fp16": ["gemx/gemx_vitpose77_fp16.safetensors", "gemx/gemx_pose_body_fp16.safetensors",
+                                  "gemx/gemx_motion_native77_fp16.safetensors", "gemx/soma_mid.safetensors"]},
 }
 
 
@@ -203,13 +207,14 @@ VIDEO_MODEL_ROWS: List[Tuple[str, str, str]] = [
     ("mam2", "Matting Anything 2", "Video matting of the subject you pick, finest soft edges."),
     ("corridorkey_green", "CorridorKey green screen", "Keys green-screen footage with spill removal."),
     ("corridorkey_blue", "CorridorKey blue screen", "Keys blue-screen footage with spill removal."),
+    ("gemx", "GEM-X motion capture", "Turns a video of people into a skeleton animation (body and fingers) for 3D apps."),
 ]
 
 
 # Precision the half-precision file slot ("fp16" in VIDEO_FILES) runs at: SAM 3.1 FP16 is 10x closer to FP32
 # than BF16 (dev_work/sam3/REPORT.md); Matting Anything 2 ships BF16 (its trained dtype).
 VIDEO_HALF: Dict[str, str] = {"vrmbg3": "fp16", "sam3": "fp16", "mam2": "bf16", "corridorkey_green": "fp16",
-                              "corridorkey_blue": "fp16"}
+                              "corridorkey_blue": "fp16", "gemx": "fp16"}
 VIDEO_LABEL: Dict[str, str] = {k: label for k, label, _b in VIDEO_MODEL_ROWS}
 
 
@@ -223,10 +228,20 @@ def video_paths(key: str, precision: str) -> Dict[str, str]:
             role = "matter" if "matter" in name else "main"
         elif key == "sam3":
             role = "tokenizer" if name.endswith(".json") else "int8" if "int8" in name else "model"
+        elif key == "gemx":
+            role = ("detector" if "vitpose77" in name else "pose" if "pose_body" in name else
+                    "motion" if "motion" in name else "soma")
         else:
             role = "weights"
         out[role] = dest
     return out
+
+
+def face_model_file() -> FileSpec:
+    """MediaPipe Face Landmarker of the Motion Capture tab's face expressions (mocap/face)."""
+    from .mocap.face.runtime import MODEL_REL
+
+    return _spec(MODEL_REL)
 
 
 def video_model_files(key: str, precision: str) -> List[FileSpec]:
@@ -367,6 +382,9 @@ def download_groups() -> Dict[str, List[FileSpec]]:
     video_all = []
     for key, label, _best in VIDEO_MODEL_ROWS:
         specs = video_model_files(key, "int8")
+        if key == "gemx":
+            groups["Motion Capture: GEM-X + face expressions (~3.6 GB)"] = specs + [face_model_file()]
+            continue
         if specs:
             groups[f"Video: {label}"] = specs
             video_all += specs

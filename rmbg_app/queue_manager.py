@@ -21,7 +21,8 @@ STATE_FILE = Path(STATE_DIR) / "queue.json"
 FINISHED = ("done", "cancelled", "error", "interrupted")
 KIND_LABEL = {"images": "Images", "folder": "Folder", "video": "Video", "compare": "Compare", "download": "Download",
               "unload": "Unload", "subject": "Subject",
-              "sam_find": "SAM find", "sam_run": "SAM 3.1", "ck_preview": "Keyer preview", "ck_run": "Keyer"}
+              "sam_find": "SAM find", "sam_run": "SAM 3.1", "ck_preview": "Keyer preview", "ck_run": "Keyer",
+              "mocap": "Motion capture"}
 
 
 class QueueManager:
