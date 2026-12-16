@@ -1,4 +1,4 @@
-# Vendored from toyxyz/toyxyz_RGBMocap @ 5aae274434c49b8d85554a9645a1adf967abcef1: mocap/gemx_smoothing.py (scipy Rotation replaced by float64 numpy SO(3) log/exp).
+# Vendored from toyxyz/toyxyz_RGBMocap @ 5aae274434c49b8d85554a9645a1adf967abcef1: mocap/gemx_smoothing.py (smooth_parameters; its filters live in mocap/smoothing.py).
 """Optional temporal smoothing of GEM-X body motion.
 
 Runs on the native SOMA parameters after GEM-X inference and before the bones and surface are
@@ -14,127 +14,10 @@ from __future__ import annotations
 
 import numpy as np
 
-LEVELS = {"weak": .5, "normal": 1., "strong": 1.5}  # multiplies the smoothing time constants
-UPPER_SIGMA = .5  # frames at normal strength
-MIN_CUTOFF = .8   # Hz at normal strength
-BETA = .3         # cutoff increase per rad/s (per 0.1 m/s for root travel)
-DERIVATIVE_CUTOFF = 1.
-LEG = ("Leg", "Shin", "Foot", "ToeBase", "ToeEnd")
-ROOT_AXES = (0, 2)  # horizontal root travel; Y stays as inferred
+from ...mocap.smoothing import (BETA, LEG, LEVELS, MIN_CUTOFF, ROOT_AXES, UPPER_SIGMA, _exp, _log, gaussian, one_euro,
+                                one_euro_vector)
 
-
-def _matrix_to_quat(m):
-    """(..., 3, 3) -> (..., 4) [x, y, z, w], w >= 0 (largest-component method)."""
-    m = np.asarray(m, np.float64)
-    tr = np.trace(m, axis1=-2, axis2=-1)
-    d = np.stack((m[..., 0, 0], m[..., 1, 1], m[..., 2, 2], tr), -1)
-    k = d.argmax(-1)
-    q = np.empty(m.shape[:-2] + (4,))
-    # case w largest
-    w = k == 3
-    q[w, 0] = m[w, 2, 1] - m[w, 1, 2]
-    q[w, 1] = m[w, 0, 2] - m[w, 2, 0]
-    q[w, 2] = m[w, 1, 0] - m[w, 0, 1]
-    q[w, 3] = 1 + tr[w]
-    for i in range(3):
-        sel = k == i
-        j, l = (i + 1) % 3, (i + 2) % 3
-        q[sel, i] = 1 - tr[sel] + 2 * m[sel, i, i]
-        q[sel, j] = m[sel, j, i] + m[sel, i, j]
-        q[sel, l] = m[sel, l, i] + m[sel, i, l]
-        q[sel, 3] = m[sel, l, j] - m[sel, j, l]
-    q /= np.linalg.norm(q, axis=-1, keepdims=True)
-    return np.where(q[..., 3:] < 0, -q, q)
-
-
-def _log(rotation):
-    q = _matrix_to_quat(rotation)
-    v = q[..., :3]
-    s = np.linalg.norm(v, axis=-1)
-    angle = 2 * np.arctan2(s, q[..., 3])
-    small = angle <= 1e-3
-    a2 = angle * angle
-    with np.errstate(invalid="ignore", divide="ignore"):
-        scale = np.where(small, 2 + a2 / 12 + 7 * a2 * a2 / 2880, angle / np.sin(angle / 2))
-    return v * scale[..., None]
-
-
-def _exp(vector):
-    v = np.asarray(vector, np.float64)
-    angle = np.linalg.norm(v, axis=-1)
-    small = angle <= 1e-3
-    a2 = angle * angle
-    with np.errstate(invalid="ignore", divide="ignore"):
-        scale = np.where(small, .5 - a2 / 48 + a2 * a2 / 3840, np.sin(angle / 2) / angle)
-    u = v * scale[..., None]
-    x, y, z = u[..., 0], u[..., 1], u[..., 2]
-    w = np.cos(angle / 2)
-    return np.stack((
-        np.stack((1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)), -1),
-        np.stack((2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)), -1),
-        np.stack((2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)), -1)), -2)
-
-
-def _relative(a, b):
-    return _log(np.swapaxes(a, -1, -2) @ b)
-
-
-def gaussian(rotation, sigma):
-    """Gaussian along the first axis of [frames, ..., 3, 3]: one weighted tangent-space step per frame."""
-    radius = int(np.ceil(3 * sigma))
-    offsets = np.arange(-radius, radius + 1)
-    weights = np.exp(-.5 * (offsets / sigma) ** 2)
-    weights /= weights.sum()
-    frames = np.arange(len(rotation))
-    mean = sum(w * _relative(rotation, rotation[np.clip(frames + k, 0, len(rotation) - 1)])
-               for k, w in zip(offsets, weights))
-    return rotation @ _exp(mean)
-
-
-def _alpha(cutoff, fps):
-    return 1 / (1 + fps / (2 * np.pi * cutoff))
-
-
-def _one_euro_pass(rotation, fps, min_cutoff, beta):
-    out = np.empty_like(rotation)
-    value = out[0] = rotation[0]
-    speed = np.zeros(rotation.shape[1:-1])
-    for t in range(1, len(rotation)):
-        step = _relative(value, rotation[t])
-        speed += _alpha(DERIVATIVE_CUTOFF, fps) * (step * fps - speed)
-        cutoff = min_cutoff + beta * np.linalg.norm(speed, axis=-1)
-        value = out[t] = value @ _exp(_alpha(cutoff, fps)[..., None] * step)
-    return out
-
-
-def one_euro(rotation, fps, min_cutoff, beta):
-    """Zero-phase One Euro on SO(3) along the first axis of [frames, ..., 3, 3]."""
-    forward = _one_euro_pass(rotation, fps, min_cutoff, beta)
-    backward = _one_euro_pass(rotation[::-1], fps, min_cutoff, beta)[::-1]
-    return forward @ _exp(.5 * _relative(forward, backward))
-
-
-def _one_euro_vector_pass(values, fps, min_cutoff, beta):
-    out = np.empty_like(values)
-    value = out[0] = values[0]
-    speed = np.zeros_like(value)
-    for t in range(1, len(values)):
-        speed += _alpha(DERIVATIVE_CUTOFF, fps) * ((values[t] - value) * fps - speed)
-        cutoff = min_cutoff + beta * 10 * np.linalg.norm(speed)
-        value = out[t] = value + _alpha(cutoff, fps) * (values[t] - value)
-    return out
-
-
-def one_euro_vector(values, fps, min_cutoff, beta):
-    """Filter horizontal travel without shortening the clip's net displacement."""
-    time = np.linspace(0., 1., len(values))[:, None]
-    travel = values[0] + time * (values[-1] - values[0])
-    deviation = values - travel
-    forward = _one_euro_vector_pass(deviation, fps, min_cutoff, beta)
-    backward = _one_euro_vector_pass(deviation[::-1], fps, min_cutoff, beta)[::-1]
-    filtered = .5 * (forward + backward)
-    edge_drift = filtered[0] + time * (filtered[-1] - filtered[0])  # anchor both trim edges
-    return travel + (filtered - edge_drift)
+__all__ = ["LEVELS", "smooth_parameters"]
 
 
 def smooth_parameters(parameters, names, level, fps):
