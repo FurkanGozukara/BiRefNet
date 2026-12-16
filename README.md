@@ -1,4 +1,4 @@
-# SECourses Cutout Studio V1: AI Background Remover for Pictures and Video
+# SECourses Cutout Studio V2: AI Background Remover for Pictures and Video
 
 **SECourses Cutout Studio** removes backgrounds from pictures and videos, keeps only the objects you choose, keys
 green and blue screens and exports masks and datasets, locally on your own NVIDIA GPU from 8 GB, on Windows and Linux.
