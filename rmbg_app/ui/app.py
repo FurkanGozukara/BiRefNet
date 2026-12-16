@@ -1398,10 +1398,13 @@ GUIDE_MD = """
 ## Which model?
 - **RMBG-3.0 (8B, INT8 ConvRot)**: best quality. About 2 s per image on a fast GPU; runs on 8 GB cards by streaming model blocks.
 - **RMBG-2.0**: Bria's fast, reliable 1024 model.
+- **BEN3**: hair, beards, fur and sheer veils (the veil stays see-through); fast and steady on video frames.
 - **BiRefNet HR / HR Matting**: large photos; Matting keeps soft, semi-transparent edges.
 - **BiRefNet Dynamic**: works at each image's own size and aspect ratio.
 - **BiRefNet Lite / Lite 2K**: the fastest, ideal for video and thousands of images.
 - **Lucida**: glass, camouflage, text and logos, illustrations. **ToonOut**: anime and cartoons.
+- **BiRefNet-V2** specialists: **DIS5K** (and Lite) for thin stems, wires and lattices, **COD** for camouflaged
+  subjects, **HRSOD** for the single most eye-catching object. Far steadier than the v1 versions.
 - Compare any of them on your own image in the **⚖ Compare** tab.
 
 ## Speed and memory
@@ -1443,7 +1446,7 @@ CorridorKey for green-screen and blue-screen footage: a picture, a folder of pic
 Turns a video of people into a skeleton animation (77 joints: body and fingers) for Blender, Maya, Unity and Unreal Engine. A fixed camera works best; up to 60 s per run (set Start and End for longer clips).
 1. **Video:** upload a clip; Start and End pick the part to capture.
 2. **Who:** describe the person (*person*, *the man on the left*, *the dancer*). SAM 3.1 finds and follows every match; **People** keeps the largest N, one animation each.
-3. **Motion:** **GEM-X** reconstructs the motion in 3D. *Smoothing* removes jitter (Strong also softens fast moves); *Smooth fingers*; *Feet on the floor* puts the lowest point of the body on the ground; *Start at the origin* moves the first position to the centre; the export frame rate (captured at 30 fps). **Contact cleanup:** *Foot lock* keeps planted feet still (no sliding or floating), *Palm lock* does the same for hands on the floor, *No drift* removes sideways creep during contacts, *Flat floor* off suits stairs and steps.
+3. **Motion:** the **Engine** reconstructs the motion in 3D: **GEM-X** or **FlowHMR**, two different models (when a pose comes out wrong, try the other). *Smoothing* removes jitter (Strong also softens fast moves); *Smooth fingers*; *Feet on the floor* puts the lowest point of the body on the ground; *Start at the origin* moves the first position to the centre; the export frame rate (captured at 30 fps). **Contact cleanup:** *Foot lock* keeps planted feet still (no sliding or floating), *Palm lock* does the same for hands on the floor, *No drift* removes sideways creep during contacts, *Flat floor* off suits stairs and steps, *Hip height* moves the hips up or down while a foot is planted.
 4. **Save:** FBX for Blender / Maya / Unity (rest pose: SOMA bind, T-pose or A-pose; optional rest pose as frame 0 for retargeters), BVH, **Unreal Engine 5 Manny / Quinn** FBX (already retargeted to the stock mannequin skeleton), an animated GLB, **face expressions** (ARKit 52 blendshapes as a Live Link Face CSV, one per person), a preview video (skeleton and body over the source, beside a 3D side view) and the raw motion data (.npz).
 5. **Result:** the animated GLB plays in the 3D view (drag to orbit, scroll to zoom) next to the preview video. **Try 3 s** captures 3 seconds first to check the person and the settings.
 - Blender: import FBX with *Automatic Bone Orientation* off, or BVH with Scale 1, Forward -Z, Up Y.

@@ -201,6 +201,7 @@ class AppSettings:
     mc_hand_lock: bool = False              # contact cleanup: pin palms that touch the floor
     mc_stay_in_place: bool = False          # contact cleanup: no horizontal drift while a foot is planted
     mc_lock_strength: str = "normal"        # weak | normal | strong
+    mc_hip_cm: float = 0.0                  # contact cleanup: hips up (+, up to the leg reach) or down (-) while planted
     mc_flat_ground: bool = True             # one floor plane (off: stairs / several levels)
     mc_origin: bool = False                 # start the animation at the origin (x = z = 0)
     mc_rest_pose: str = "native"            # FBX rest pose: native | t | a

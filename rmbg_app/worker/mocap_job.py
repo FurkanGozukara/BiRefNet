@@ -195,6 +195,7 @@ class MocapJob:
                               flat_ground=bool(s.mc_flat_ground),
                               stay_in_place=bool(s.mc_stay_in_place and s.mc_foot_lock),
                               preset=s.mc_lock_strength or "normal",
+                              pelvis_offset=min(max(float(s.mc_hip_cm or 0) / 100, -0.25), 0.25),
                               progress=self.stage(f"Person {i + 1}: contact cleanup", lo,
                                                   lo + 0.08 / len(results30)))
             if s.mc_finger_smoothing:

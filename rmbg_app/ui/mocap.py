@@ -82,8 +82,12 @@ def build(S: dict, s0, step) -> SimpleNamespace:
                         S["mc_flat_ground"] = gr.Checkbox(value=s0.mc_flat_ground, label="Flat floor",
                                                           info="Off for stairs and steps: each stance keeps its "
                                                                "own height")
-                    S["mc_lock_strength"] = gr.Radio(STRENGTH_CHOICES, value=s0.mc_lock_strength,
-                                                     label="Lock strength")
+                    with gr.Row():
+                        S["mc_lock_strength"] = gr.Radio(STRENGTH_CHOICES, value=s0.mc_lock_strength,
+                                                         label="Lock strength")
+                        S["mc_hip_cm"] = gr.Slider(-25, 25, value=s0.mc_hip_cm, step=1, label="Hip height (cm)",
+                                                   info="Hips up or down while a foot is planted (up only as far "
+                                                        "as the legs reach)")
             with gr.Group(elem_classes="rm-card"):
                 step("4", "Save")
                 S["mc_outputs"] = gr.CheckboxGroup(OUT_CHOICES, value=s0.mc_outputs, label="Outputs")

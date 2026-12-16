@@ -5,14 +5,15 @@ green and blue screens and exports masks and datasets, locally on your own NVIDI
 Built for paid work: product photos and videos for online shops, ads and social media reels, YouTube and course
 videos, real estate and car dealer clips, game and anime assets, VFX rotoscoping and AI dataset preparation.
 
-- **Pictures:** Bria **RMBG-3.0** (8B matting model, INT8 ConvRot), RMBG-2.0 and the whole **BiRefNet** family
-  (General, HR, HR Matting, Dynamic, Portrait, Lite, Lucida, ToonOut and more), single pictures or whole folder trees.
+- **Pictures:** Bria **RMBG-3.0** (8B matting model, INT8 ConvRot), RMBG-2.0, **BEN3** (hair, fur and sheer
+  veils), the whole **BiRefNet** family (General, HR, HR Matting, Dynamic, Portrait, Lite, Lucida, ToonOut and more)
+  and the **BiRefNet-V2** specialists (thin structures, camouflage), single pictures or whole folder trees.
 - **Video background removal:** Bria **VRMBG-3.0** (steady edges, no clicks), **Matting Anything 2** (hair-level
   soft edges), **CorridorKey** (green and blue screen keyer) or any picture model frame by frame; transparent WebM,
   ProRes 4444, green screen MP4 and mask video, with the original sound.
 - **Object Studio (Meta SAM 3.1):** find any object by words, clicks, a box or an example; keep, count, label, blur
   or pixelate (faces, number plates), colour splash, spotlight, cut out, new background; masks, COCO and YOLO-seg.
-- **Motion Capture (GEM-X):** a video of people becomes a 77-joint skeleton animation (body and fingers) with foot and
+- **Motion Capture (GEM-X or FlowHMR):** a video of people becomes a 77-joint skeleton animation (body and fingers) with foot and
   palm contact cleanup and face expressions (ARKit 52); FBX, BVH, Unreal Engine 5 Manny / Quinn, animated GLB.
 - A job queue, presets, VRAM presets for 8 to 32 GB cards and models that download themselves (SHA-256 verified).
 
@@ -37,9 +38,10 @@ Patreon post, installers and full guide: https://www.patreon.com/posts/121679760
   map, JSON, COCO, YOLO-seg and counts for pictures, folders and videos.
 - Green Screen Keyer (CorridorKey): colour, SAM 3.1 subject, AI matte or your own matte as the hint; despill,
   despeckle, refiner; straight, premultiplied and 16-bit alpha outputs; pictures, folders and videos.
-- Motion Capture: SAM 3.1 follows the people you describe, GEM-X reconstructs their 3D motion (fixed camera, up to
-  60 s per run); smoothing, foot / palm lock, no-drift, floor and origin placement, 24-60 fps exports; FBX (T / A /
-  bind rest pose), BVH, UE5 Manny / Quinn FBX, animated GLB shown in a 3D viewer, Live Link Face CSV, preview video.
+- Motion Capture: SAM 3.1 follows the people you describe, GEM-X or FlowHMR reconstructs their 3D motion (fixed
+  camera, up to 60 s per run); smoothing, foot / palm lock, no-drift, hip height, floor and origin placement, 24-60 fps
+  exports; FBX (T / A / bind rest pose), BVH, UE5 Manny / Quinn FBX, animated GLB shown in a 3D viewer, Live Link Face
+  CSV, preview video.
 - Compare models side by side on your own image.
 - Queue: add as many jobs as you like; they run in a separate GPU worker and survive restarts. Cancel or force stop.
 - Presets (built-in and your own), VRAM presets for 8 to 32 GB cards, light and dark theme.
