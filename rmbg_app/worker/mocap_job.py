@@ -80,7 +80,8 @@ class MocapJob:
         from ..mocap.face import available, capture_face, export_face
 
         if not available():
-            self.notes.append("Face expressions were skipped: the mediapipe package is not installed")
+            self.notes.append("Face expressions were skipped: the mediapipe package is not installed "
+                              "(run the latest installer from the newest zip)")
             return []
         from .. import catalog
 
@@ -104,6 +105,11 @@ class MocapJob:
         return self.r.get_video_engine(self.jid, "gemx", self.s)
 
     def run(self) -> dict:
+        import importlib.util
+
+        if importlib.util.find_spec("scipy") is None:  # an app updated by git pull with an older installer
+            raise RuntimeError("Motion Capture needs the scipy package. Run the latest Windows_Install_or_Update.bat "
+                               "(or the Linux installer) from the newest zip, then start the app again.")
         from .. import mocap as _m  # noqa: F401  (package import check)
         from ..mocap import export as ex
         from ..mocap import scene
