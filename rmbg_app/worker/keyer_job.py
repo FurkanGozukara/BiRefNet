@@ -307,7 +307,7 @@ class KeyerJob:
         got = store.get(i)
         if got is not None:
             if got.shape[:2] != (h, w):
-                got = np.asarray(Image.fromarray((np.clip(got, 0, 1) * 255).astype(np.uint8)).resize(
+                got = np.asarray(Image.fromarray((np.clip(got, 0, 1) * 255 + 0.5).astype(np.uint8)).resize(
                     (w, h), Image.BILINEAR), np.float32) / 255.0
             return shape(self.s, got, source=kind)
         return shape(self.s, chroma(self.s, rgb, screen), source="chroma")

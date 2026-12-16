@@ -442,8 +442,8 @@ def test_scene_cuts_finds_a_hard_cut(tmp_path):
     p = tmp_path / "cut.mp4"
     with av.open(str(p), "w") as c:
         vs = c.add_stream("libx264", rate=25)
-        vs.width, vs.height, vs.pix_fmt = 64, 48, "yuv444p"
-        vs.options = {"qp": "0", "preset": "ultrafast"}
+        vs.codec_context.width, vs.codec_context.height, vs.codec_context.pix_fmt = 64, 48, "yuv444p"
+        vs.codec_context.options = {"qp": "0", "preset": "ultrafast"}
         for i in range(20):
             img = np.zeros((48, 64, 3), np.uint8)
             if i < 10:
@@ -472,8 +472,8 @@ def test_cut_detector_dark_footage_and_bursts(tmp_path):
     p = tmp_path / "burst.mp4"
     with av.open(str(p), "w") as c:
         vs = c.add_stream("libx264", rate=25)
-        vs.width, vs.height, vs.pix_fmt = 64, 48, "yuv444p"
-        vs.options = {"qp": "0", "preset": "ultrafast"}
+        vs.codec_context.width, vs.codec_context.height, vs.codec_context.pix_fmt = 64, 48, "yuv444p"
+        vs.codec_context.options = {"qp": "0", "preset": "ultrafast"}
         for i in range(30):
             img = np.zeros((48, 64, 3), np.uint8)
             img[:] = (240, 240, 240) if (10 <= i < 16 and i % 2 == 0) else (30, 60, 90) if i < 20 else (200, 120, 20)

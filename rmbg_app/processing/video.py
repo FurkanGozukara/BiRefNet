@@ -208,7 +208,7 @@ def iter_frames(path: str | os.PathLike, start: int = 0, end: int | None = None,
     fmt = "rgba" if rgba else "rgb24"
     with av.open(str(path)) as c:
         vs = c.streams.video[0]
-        vs.thread_type = "AUTO"
+        vs.codec_context.thread_type = "AUTO"
         rate = _rate(vs) or Fraction(25)
         tb = vs.time_base or Fraction(1, 1000)
         t0 = vs.start_time or 0
@@ -415,9 +415,10 @@ class _PyAVSink(_ThreadedSink):
         self.in_fmt, self.size, self.fps = in_fmt, size, fps
         self.container = av.open(str(path), "w")
         self.stream = self.container.add_stream(codec, rate=fps)
-        self.stream.width, self.stream.height = size
-        self.stream.pix_fmt = pix_fmt
-        self.stream.options = {k: str(v) for k, v in options.items()}
+        cc = self.stream.codec_context  # PyAV 19.1 deprecates these settings on the stream itself
+        cc.width, cc.height = size
+        cc.pix_fmt = pix_fmt
+        cc.options = {k: str(v) for k, v in options.items()}
         if pix_fmt.startswith("yuv"):
             try:
                 self.stream.codec_context.colorspace = 1          # BT.709
@@ -441,7 +442,7 @@ class _PyAVSink(_ThreadedSink):
                     self.audio_out = self.container.add_stream(acodec, rate=rate, layout=layout)
                     br = _bitrate(audio_bitrate)
                     if br and acodec in ("aac", "libopus"):
-                        self.audio_out.bit_rate = br
+                        self.audio_out.codec_context.bit_rate = br
                 else:
                     self.audio_in.close()
                     self.audio_in = None

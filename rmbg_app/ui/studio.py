@@ -56,7 +56,8 @@ def build(S: dict, s0, step) -> SimpleNamespace:
             with gr.Group(elem_classes="rm-card"):
                 step("1", "Input", "a picture, a video or a folder of pictures")
                 c.media = gr.Radio(MEDIA_CHOICES, value="image", show_label=False, elem_classes="rm-seg")
-                c.img = gr.Image(type="filepath", sources=["upload", "clipboard"], height=280, label="Picture")
+                c.img = gr.Image(type="filepath", sources=["upload", "clipboard"], height=280, label="Picture",
+                                 placeholder="## Drop a picture here\nor click to browse · paste with Ctrl+V")
                 c.vid = gr.Video(sources=["upload"], height=280, label="Video", visible=False)
                 with gr.Row(visible=False) as c.vrow:
                     c.start = gr.Number(value=0, label="Start (s)", precision=2, minimum=0, step=0.5)
@@ -131,7 +132,7 @@ def build(S: dict, s0, step) -> SimpleNamespace:
             with gr.Group(elem_classes="rm-card"):
                 step("5", "Result")
                 c.out_img = gr.Image(label="Result", interactive=False, height=480, format="png")
-                c.out_vid = gr.Video(label="Result", interactive=False, height=420, visible=False)
+                c.out_vid = gr.Video(label="Result", interactive=False, height=420, visible=False, autoplay=True, loop=True)
                 c.files = gr.File(label="All outputs", file_count="multiple", interactive=False)
                 c.result = gr.HTML(padding=False)
     c.st = gr.State(_empty())

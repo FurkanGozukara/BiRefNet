@@ -47,7 +47,8 @@ def build(S: dict, s0, step) -> SimpleNamespace:
             with gr.Group(elem_classes="rm-card"):
                 step("1", "Input", "green or blue screen footage: a picture, a video or a folder")
                 c.media = gr.Radio(MEDIA_CHOICES, value="image", show_label=False, elem_classes="rm-seg")
-                c.img = gr.Image(type="filepath", sources=["upload", "clipboard"], height=260, label="Picture")
+                c.img = gr.Image(type="filepath", sources=["upload", "clipboard"], height=260, label="Picture",
+                                 placeholder="## Drop a green or blue screen picture\nor click to browse · paste with Ctrl+V")
                 c.vid = gr.Video(sources=["upload"], height=260, label="Video", visible=False)
                 with gr.Row(visible=False) as c.vrow:
                     c.start = gr.Number(value=0, label="Start (s)", precision=2, minimum=0, step=0.5)
@@ -124,7 +125,7 @@ def build(S: dict, s0, step) -> SimpleNamespace:
             with gr.Group(elem_classes="rm-card"):
                 step("5", "Result", "Preview frame: source · hint · alpha · result")
                 c.out_img = gr.Image(label="Preview / result", interactive=False, height=520, format="png")
-                c.out_vid = gr.Video(label="Result", interactive=False, height=420, visible=False)
+                c.out_vid = gr.Video(label="Result", interactive=False, height=420, visible=False, autoplay=True, loop=True)
                 c.files = gr.File(label="All outputs", file_count="multiple", interactive=False)
                 c.result = gr.HTML(info_html("Add footage, press <b>Preview frame</b> to check the key, adjust, then "
                                              "<b>Key</b>."), padding=False)

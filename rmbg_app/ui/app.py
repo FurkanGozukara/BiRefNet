@@ -139,7 +139,7 @@ def _fit(arr: np.ndarray, max_side: int):
     s = min(1.0, max_side / max(h, w))
     if s >= 1.0:
         return arr, 1.0
-    img = Image.fromarray(arr if arr.dtype == np.uint8 else (arr * 255).astype(np.uint8))
+    img = Image.fromarray(arr if arr.dtype == np.uint8 else (np.clip(arr, 0, 1) * 255 + 0.5).astype(np.uint8))
     img = img.resize((max(1, round(w * s)), max(1, round(h * s))), Image.LANCZOS)
     out = np.asarray(img)
     return (out if arr.dtype == np.uint8 else out.astype(np.float32) / 255.0), s
@@ -151,7 +151,7 @@ def _preview_arrays(src: str, src_mtime: float, matte: str, matte_mtime: float, 
     rgb, src_alpha = _load_rgb(src, src_mtime)
     m = _load_matte(matte, matte_mtime)
     if m.shape != rgb.shape[:2]:
-        m = np.asarray(Image.fromarray((m * 255).astype(np.uint8)).resize((rgb.shape[1], rgb.shape[0]),
+        m = np.asarray(Image.fromarray((np.clip(m, 0, 1) * 255 + 0.5).astype(np.uint8)).resize((rgb.shape[1], rgb.shape[0]),
                                                                          Image.BILINEAR), dtype=np.float32) / 255.0
     rgb_s, scale = _fit(rgb, max_side)
     m_s, _ = _fit(m, max_side)
@@ -296,7 +296,7 @@ def build_ui(qm) -> gr.Blocks:
         live.hero()
         live_html = live.live_strip(rm_snapshot, rm_control)
 
-        with gr.Tabs(elem_classes="rm-tabs", elem_id="rm-tabs") as tabs:
+        with gr.Tabs(elem_classes="rm-tabs", elem_id="rm-tabs", overflow_behavior="wrap") as tabs:
             # ======================================================== single image
             with gr.Tab("🖼 Pictures", id="single"):
                 with gr.Row(equal_height=False):
@@ -304,7 +304,8 @@ def build_ui(qm) -> gr.Blocks:
                         with gr.Group(elem_classes="rm-card"):
                             step("1", "Image", "drop, paste (Ctrl+V), webcam or URL")
                             inp = gr.Image(type="filepath", sources=["upload", "clipboard", "webcam"], height=400,
-                                           label="Input image", show_label=False, elem_classes="rm-checker")
+                                           label="Input image", show_label=False, elem_classes="rm-checker",
+                                           placeholder="## Drop a picture here\nor click to browse · paste with Ctrl+V · webcam · URL below")
                             with gr.Row():
                                 url = gr.Textbox(label="Image URL", placeholder="…or paste an image URL (https://…)", show_label=False,
                                                  scale=5, container=False)
@@ -334,7 +335,7 @@ def build_ui(qm) -> gr.Blocks:
                     with gr.Column(scale=6, min_width=420):
                         with gr.Group(elem_classes="rm-card"):
                             step("3", "Result", "drag the slider · switch views and backgrounds instantly")
-                            slider = gr.ImageSlider(label="Before / after", show_label=False, height=560,
+                            slider = gr.ImageSlider(label="Before / after", show_label=False, height=560, max_height=560,
                                                     elem_classes="rm-checker", type="filepath", interactive=False)
                             meta = gr.HTML('<div class="rm-result-meta">Run a model to see the cutout here.</div>',
                                            padding=False)
@@ -433,7 +434,7 @@ def build_ui(qm) -> gr.Blocks:
                             step("2", "Results", "newest first")
                             batch_info = gr.HTML('<div class="rm-result-meta">No batch run yet.</div>', padding=False)
                             batch_gallery = gr.Gallery(label="Batch results", columns=4, height=560, show_label=False, object_fit="contain",
-                                                       elem_classes="rm-gallery-checker", preview=False)
+                                                       elem_classes="rm-gallery-checker", preview=False, buttons=["fullscreen"])
                             batch_open = gr.Button("📂 Open batch output folder", elem_classes="rm-small")
 
             # ======================================================== video
@@ -564,7 +565,7 @@ def build_ui(qm) -> gr.Blocks:
                     with gr.Column(scale=6, min_width=420):
                         with gr.Group(elem_classes="rm-card"):
                             step("5", "Result")
-                            video_out = gr.Video(label="Preview", height=420, interactive=False)
+                            video_out = gr.Video(label="Preview", height=420, interactive=False, autoplay=True, loop=True)
                             video_files = gr.File(label="All outputs", file_count="multiple", interactive=False)
                             video_info = gr.HTML(padding=False)
 
@@ -583,7 +584,7 @@ def build_ui(qm) -> gr.Blocks:
                         with gr.Group(elem_classes="rm-card"):
                             step("1", "Image")
                             cmp_in = gr.Image(type="filepath", sources=["upload", "clipboard"], height=330,
-                                              show_label=False)
+                                              show_label=False, placeholder="## Drop a picture here\nor click to browse · paste with Ctrl+V")
                             step("2", "Models", "each runs on the same image")
                             cmp_models = gr.CheckboxGroup(MODEL_CHOICES, value=COMPARE_DEFAULT, label="Models to compare", show_label=False)
                         cmp_run = gr.Button("⚖ Compare", variant="primary", elem_classes="rm-go")
@@ -591,7 +592,7 @@ def build_ui(qm) -> gr.Blocks:
                         with gr.Group(elem_classes="rm-card"):
                             step("3", "Side by side", "click a result to enlarge")
                             cmp_gallery = gr.Gallery(label="Comparison", columns=2, height="auto", show_label=False,
-                                                     object_fit="contain", elem_classes="rm-gallery-checker")
+                                                     object_fit="contain", elem_classes="rm-gallery-checker", buttons=["fullscreen"])
                             cmp_info = gr.HTML(padding=False)
 
             # ======================================================== queue
@@ -758,7 +759,7 @@ def build_ui(qm) -> gr.Blocks:
             img = Image.fromarray(rgb)
             if alpha is not None:
                 img = img.convert("RGBA")
-                img.putalpha(Image.fromarray((alpha * 255).astype(np.uint8)))
+                img.putalpha(Image.fromarray((np.clip(alpha, 0, 1) * 255 + 0.5).astype(np.uint8)))
             img.save(out)
             return str(out)
 
@@ -792,7 +793,7 @@ def build_ui(qm) -> gr.Blocks:
                 rgb, src_alpha = _load_rgb(src, os.path.getmtime(src))
                 matte = _load_matte(single["matte"], os.path.getmtime(single["matte"]))
                 if matte.shape != rgb.shape[:2]:
-                    matte = np.asarray(Image.fromarray((matte * 255).astype(np.uint8)).resize(
+                    matte = np.asarray(Image.fromarray((np.clip(matte, 0, 1) * 255 + 0.5).astype(np.uint8)).resize(
                         (rgb.shape[1], rgb.shape[0]), Image.BILINEAR), dtype=np.float32) / 255.0
                 scale = 1.0
             else:

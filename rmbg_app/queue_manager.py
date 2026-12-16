@@ -37,6 +37,7 @@ class QueueManager:
         self.logs: List[str] = []
         self.worker = WorkerClient(self._on_event, env=env)
         self._dirty = False
+        self._save_lock = threading.Lock()
         self._load()
         threading.Thread(target=self._saver, daemon=True).start()
         if any(j["status"] == "queued" for j in self.jobs.values()):
@@ -58,8 +59,11 @@ class QueueManager:
     def _saver(self):
         while True:
             time.sleep(1.0)
-            if not self._dirty:
-                continue
+            if self._dirty:
+                self._write_state()
+
+    def _write_state(self):
+        with self._save_lock:  # the saver thread and set_paused may write at the same moment
             self._dirty = False
             with self.lock:
                 keep = [dict(j, items=j.get("items", [])[-50:]) for j in self.jobs.values()]
@@ -164,6 +168,7 @@ class QueueManager:
         with self.lock:
             self.paused = bool(paused)
             self._changed()
+        self._write_state()  # a pause must survive a crash or a closed console right after the click
         self._dispatch()
 
     def get(self, jid: str) -> Optional[dict]:

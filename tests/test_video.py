@@ -38,8 +38,8 @@ def make_alpha(i, w=W, h=H):
 def write_source(path: Path, w=W, h=H, n=N, fps=FPS, audio=True):
     with av.open(str(path), "w") as c:
         vs = c.add_stream("libx264", rate=fps)
-        vs.width, vs.height, vs.pix_fmt = w, h, "yuv444p"
-        vs.options = {"qp": "0", "preset": "ultrafast"}
+        vs.codec_context.width, vs.codec_context.height, vs.codec_context.pix_fmt = w, h, "yuv444p"
+        vs.codec_context.options = {"qp": "0", "preset": "ultrafast"}
         as_ = c.add_stream("aac", rate=48000, layout="stereo") if audio else None
         for i in range(n):
             for pkt in vs.encode(av.VideoFrame.from_ndarray(make_frame(i, w, h), format="rgb24")):

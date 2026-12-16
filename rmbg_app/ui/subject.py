@@ -96,7 +96,7 @@ def overlay_masks(frame: np.ndarray, masks: List[np.ndarray], ids: Optional[List
     for i, (m, oid) in enumerate(zip(masks, ids)):
         m = np.asarray(m, np.float32)
         if m.shape != (h, w):
-            m = np.asarray(Image.fromarray((np.clip(m, 0, 1) * 255).astype(np.uint8)).resize((w, h), Image.BILINEAR),
+            m = np.asarray(Image.fromarray((np.clip(m, 0, 1) * 255 + 0.5).astype(np.uint8)).resize((w, h), Image.BILINEAR),
                            np.float32) / 255.0
         sized.append(m)
         col = np.asarray(COLORS[i % len(COLORS)], np.float32)

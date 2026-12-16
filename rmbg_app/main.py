@@ -23,7 +23,7 @@ def main(argv=None):
     warnings.filterwarnings("ignore")
     os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    from .config import APP_DIR, MODELS_DIR, OUTPUTS_DIR, TEMP_DIR
+    from .config import MODELS_DIR, OUTPUTS_DIR, PRESETS_DIR, TEMP_DIR
 
     os.environ.setdefault("GRADIO_TEMP_DIR", os.path.realpath(os.path.join(TEMP_DIR, "gradio")))
     os.makedirs(os.environ["GRADIO_TEMP_DIR"], exist_ok=True)
@@ -46,7 +46,7 @@ def main(argv=None):
 
     qm = QueueManager(env=env)
     demo = build_ui(qm)
-    allowed = [OUTPUTS_DIR, TEMP_DIR, str(APP_DIR)] + [p for p in args.allowed_paths.split(",") if p.strip()]
+    allowed = [OUTPUTS_DIR, TEMP_DIR, PRESETS_DIR] + [p for p in args.allowed_paths.split(",") if p.strip()]
     try:
         last = __import__("rmbg_app.presets", fromlist=["load_last_used"]).load_last_used()
         for p in (last.output_dir, last.batch_output, last.batch_input):
@@ -54,11 +54,14 @@ def main(argv=None):
                 allowed.append(p)
     except Exception:
         pass
+    # Results are served straight from their folders: Gradio otherwise hashes and copies every output file (multi-GB
+    # ProRes / WebM included) into its cache before showing it. Same folders as allowed_paths, so nothing new is exposed.
+    gr.set_static_paths([p for p in allowed if os.path.isdir(p)])
     print("SECourses Cutout Studio starting… (the GPU worker starts with the first job)", flush=True)
     demo.queue(default_concurrency_limit=4, max_size=256)
     demo.launch(server_name=args.server, server_port=args.port, share=args.share,
                 inbrowser=not args.no_browser, allowed_paths=allowed, theme=build_theme(), css=CSS, head=HEAD,
-                run_history=False, footer_links=[], show_error=True, favicon_path=None)
+                run_history=False, footer_links=[], show_error=True, favicon_path=None, enable_monitoring=False)
 
 
 if __name__ == "__main__":
