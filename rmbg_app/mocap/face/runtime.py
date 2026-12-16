@@ -15,7 +15,7 @@ MODEL_BYTES = 3758596
 MODEL_REL = 'mocap/face/face_landmarker.task'   # under the app models folder (and the hosted RMBG_BiRefNet folder)
 
 MISSING = ('Track Face needs the optional "mediapipe" package (CPU Face Landmarker). Install it into the app '
-           'environment: uv pip install --no-deps mediapipe==0.10.32')
+           'environment: uv pip install --no-deps mediapipe')
 
 
 def default_model_path() -> Path:
