@@ -22,7 +22,7 @@ from ..settings import (AppSettings, BACKGROUNDS, OUTPUT_FORMATS, PRECISIONS, RE
                         RMBG3_RESIDENCY, VIDEO_ENGINES, VIDEO_OUTPUTS, VIDEO_SUBJECTS, VRAM_PRESETS)
 from ..processing import encoding as enc
 from . import live
-from . import keyer, mocap, studio
+from . import changelog, keyer, mocap, studio
 from . import subject as subj
 from .pickers import folder_field, frame_folders_note
 
@@ -688,6 +688,10 @@ def build_ui(qm) -> gr.Blocks:
             # ======================================================== guide
             with gr.Tab("❓ Guide", id="guide"):
                 gr.Markdown(GUIDE_MD, elem_classes="rm-card")
+
+            # ======================================================== version history
+            with gr.Tab("📜 Version History", id="history"):
+                changelog.version_history_tab()
 
         # ---------------------------------------------------------------- settings plumbing
         FIELDS = list(S.keys())
