@@ -388,7 +388,7 @@ class VideoJob:
         r.log(f"[CorridorKey] hints from {model.label} first, then the keyer", self.jid)
         spool = MaskSpool(side=2048)
         started = time.time()
-        bs = max(1, int(getattr(opts, "batch_size", 1))) if model.family == "birefnet" else 1
+        bs = max(1, int(getattr(opts, "batch_size", 1))) if model.family in catalog.MATTE_FAMILIES else 1
         buf: list = []
         pump = FramePump(self.src, start, end, step)
         try:
@@ -613,7 +613,7 @@ class VideoJob:
 
                     model, opts = image_model
                     smoother = TemporalSmoother(strength=float(s.temporal_smoothing)) if s.temporal_smoothing > 0 else None
-                    bs = max(1, int(getattr(opts, "batch_size", 1))) if model.family == "birefnet" else 1
+                    bs = max(1, int(getattr(opts, "batch_size", 1))) if model.family in catalog.MATTE_FAMILIES else 1
                     buf: list = []
                     # the cut detector tested with VRMBG-3.0 (0 false cuts in 2,998 frame pairs, 38/38 cuts found)
                     from ..engines.vrmbg3_engine import SceneCutDetector

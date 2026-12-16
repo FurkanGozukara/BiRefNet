@@ -1,0 +1,8 @@
+{
+  "model": "ben3",
+  "precision": "auto",
+  "resolution_mode": "Model default",
+  "refine_foreground": true,
+  "background": "transparent",
+  "output_format": "png"
+}

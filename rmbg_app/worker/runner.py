@@ -89,7 +89,7 @@ class Runner:
         p = s.precision
         if model.family == "rmbg3":
             return "int8" if p in ("auto", "int8") else "bf16"
-        if p == "auto":
+        if p == "auto" or p not in model.precisions:  # BEN3 / V2 have no INT8 file: their own half precision
             p = model.default_precision
         if p == "int8" and (self.device != "cuda" or not q8.int8_supported()[0]):
             p = "fp16" if self.device == "cuda" else "fp32"
@@ -179,7 +179,7 @@ class Runner:
 
         tier = vram.effective_tier("Auto")
         freed = False
-        if family == "birefnet" and self.rmbg3 is not None and tier < 24:
+        if family != "rmbg3" and self.rmbg3 is not None and tier < 24:
             self.rmbg3.unload()
             self.rmbg3 = None
             self.rmbg3_key = None
@@ -198,17 +198,23 @@ class Runner:
         self.state(job, "load", f"Loading {model.label} ({precision.upper()})", 0.0)
         self._free_other(model.family)
         tier_preset = vram.preset_tier(s.vram_preset)
-        if model.family == "birefnet":
+        if model.family in catalog.MATTE_FAMILIES:
             from ..engines.birefnet_engine import BiRefNetEngine, BiRefNetOptions
+            from ..engines.dino_engine import BEN3Engine, BiRefNetV2Engine
 
+            cls = {"birefnet": BiRefNetEngine, "ben3": BEN3Engine, "birefnet_v2": BiRefNetV2Engine}[model.family]
+            if self.birefnet is not None and type(self.birefnet) is not cls:  # one image engine at a time
+                self.birefnet.unload()
+                self.birefnet = None
+                self.drop_graphs()
             if self.birefnet is None:
-                self.birefnet = BiRefNetEngine(self.device, log=lambda m: self.log(m, job))
+                self.birefnet = cls(self.device, log=lambda m: self.log(m, job))
             if catalog.is_custom(model.id):
                 weights = catalog.custom_path(model.id)
                 if not os.path.isfile(weights):
                     raise RuntimeError(f"Custom model file not found: {weights}")
             else:
-                weights = catalog.birefnet_file(model.id, precision).dest
+                weights = catalog.model_weights_file(model.id, precision).dest
             old_key = getattr(self.birefnet, "key", None)
             self.birefnet.load(weights, precision, "sdpa" if s.attention != "manual" else "manual",
                                model.backbone or None)
@@ -226,7 +232,7 @@ class Runner:
             elif size is None:
                 bs = 1
             else:
-                bs = vram.birefnet_batch(tier, size[0], size[1], lite=model.backbone == "swin_v1_t")
+                bs = vram.birefnet_batch(tier, size[0], size[1], lite=model.backbone in ("swin_v1_t", "dinov3_vitb16"))
             opts = BiRefNetOptions(precision=precision, size=size, max_side=s.max_side, batch_size=bs,
                                    compile=s.torch_compile, cuda_graphs=s.cuda_graphs)
             return self.birefnet, opts
@@ -393,6 +399,16 @@ class Runner:
 
             eng = eng or GemxEngine(self.device, log=log)
             eng.load(paths, precision=precision)
+        elif key == "flowhmr":
+            import torch
+
+            from ..engines.flowhmr import FlowHmrEngine
+
+            # Low Memory (weights in CPU RAM, streamed per block) where the normal 4.5 GiB peak would not fit
+            free_gib = torch.cuda.mem_get_info()[0] / 2 ** 30 if torch.cuda.is_available() else 0.0
+            eng = eng or FlowHmrEngine(self.device, log=log)
+            eng.app_low_memory = free_gib < 5.5
+            eng.load(paths, precision=precision, low_memory=eng.app_low_memory)
         elif key.startswith("corridorkey"):
             from ..engines.corridorkey.engine import CorridorKeyEngine
 
@@ -633,7 +649,7 @@ class Runner:
         n = len(todo)
         keep_text = (s.image_subject_text or "").strip()
         bs = max(1, int(getattr(opts, "batch_size", 1)))
-        if model.family == "birefnet":
+        if model.family in catalog.MATTE_FAMILIES:
             chunk = bs
         else:  # per image when the text encoder stays on the GPU; staged chunks only when it is swapped
             chunk = 1 if (engine.plan or {}).get("te_on_gpu", True) else max(1, min(int(opts.encode_chunk), n))

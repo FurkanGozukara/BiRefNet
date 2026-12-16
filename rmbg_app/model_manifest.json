@@ -1,4 +1,8 @@
 {
+  "ben3/ben3_fp16.safetensors": {
+    "sha256": "40f13700d2e52230a42b95214679e802aca04bf1636f7d286753ddd8242f431b",
+    "size": 218148388
+  },
   "birefnet/birefnet_512_fp16.safetensors": {
     "sha256": "24f528423ca8e459ed353c1edafe41702e1dae6652e0ffff1fa2773411f030a3",
     "size": 444473668
@@ -151,6 +155,22 @@
     "sha256": "8bfd1bfa44e37e34938ff5fdc62fa718c35ebeccc035b1ac174916828dd16165",
     "size": 250519304
   },
+  "birefnet_v2/birefnet_v2_cod_bf16.safetensors": {
+    "sha256": "f3b2649c2fb2cfad8728640353ce4068dda549181bdbcf47cb9ec4085fe656a1",
+    "size": 624806634
+  },
+  "birefnet_v2/birefnet_v2_dis5k_bf16.safetensors": {
+    "sha256": "af0aa63d4a138ab51f603888b803d23a66e5e49e5647609dae345e2d46e4b564",
+    "size": 624806642
+  },
+  "birefnet_v2/birefnet_v2_hrsod_bf16.safetensors": {
+    "sha256": "12897f178cc5c189864d0aeb62e050f964a7ee4bc62652ae88c0adf01a21cf78",
+    "size": 624806642
+  },
+  "birefnet_v2/birefnet_v2_lite_dis5k_bf16.safetensors": {
+    "sha256": "1ab6be1f82439da31c67e572f3d34d10995d05b5d0d490d5b5c604bfea3d2f40",
+    "size": 70835786
+  },
   "corridorkey/corridorkey_blue_fp16.safetensors": {
     "sha256": "c1b8a9293ac63abf5bc9ffd282bdf26ed90c830534b05ed87715cb942ba238d1",
     "size": 199444008
@@ -158,6 +178,22 @@
   "corridorkey/corridorkey_green_fp16.safetensors": {
     "sha256": "ec7e20681963e69db66a6efa445c01047fe9689c88feff43a2f64838a39d96f9",
     "size": 199444008
+  },
+  "flowhmr/SOMA_template_rig.usda": {
+    "sha256": "a952cb7bdf4ccd801e355d53122d395b985b69d0d9181439edad5081bb171856",
+    "size": 28306038
+  },
+  "flowhmr/flowhmr_0.46b_fp16.safetensors": {
+    "sha256": "4a357b03268bbdff6a7c1cce3cf3f936f0f40242f2f46a1798f665412bea4b6f",
+    "size": 921596780
+  },
+  "flowhmr/flowhmr_sam3d_body_fp16.safetensors": {
+    "sha256": "5b11158e34f76e985404113046e47bc60e93676d2b23ea4888f94924941535a3",
+    "size": 2269466804
+  },
+  "flowhmr/flowhmr_soma_calibration.npz": {
+    "sha256": "f89d005834770c86e56b456cf4f78bc41dc29930c3cc626546aade137e5c1760",
+    "size": 781637
   },
   "gemx/gemx_motion_native77_fp16.safetensors": {
     "sha256": "daa3658cfa482ad7152d2a422c0c690537cee6d7c66e52d0ae893c3cb479503e",

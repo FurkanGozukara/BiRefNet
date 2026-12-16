@@ -242,10 +242,10 @@ def build_ui(qm) -> gr.Blocks:
                 fs = catalog.files_for(m.id, prec, te)
                 return {"ready": all(is_file_ready(f) for f in fs), "size": sum(f.size for f in fs)}
 
-            full_key = "bf16" if m.family == "rmbg3" else "fp16"
+            full_key = "bf16" if m.family == "rmbg3" else ("fp16" if "fp16" in m.precisions else m.default_precision)
             rows.append({"id": m.id, "label": m.label, "group": m.group, "best_for": m.best_for,
-                         "int8": stat("int8"), "full": stat(full_key, "bf16" if m.family == "rmbg3" else "int8"),
-                         "full_key": full_key})
+                         "int8": stat("int8") if "int8" in m.precisions else None,  # BEN3 / V2: one half-precision file
+                         "full": stat(full_key, "bf16" if m.family == "rmbg3" else "int8"), "full_key": full_key})
         for key, label, best in catalog.VIDEO_MODEL_ROWS:
             def vstat(prec, key=key):
                 fs = catalog.video_model_files(key, prec)
@@ -318,10 +318,10 @@ def build_ui(qm) -> gr.Blocks:
                             model_card = gr.HTML(live.model_card_html(s0.model), padding=False)
                             with gr.Row():
                                 S["precision"] = gr.Dropdown(PREC_CHOICES, value=s0.precision, label="Precision",
-                                                             info="Auto: INT8 ConvRot on supported GPUs")
+                                                             info="Auto: INT8 ConvRot where the model has it, else half precision")
                                 S["resolution_mode"] = gr.Radio(RESOLUTION_MODES, value=s0.resolution_mode,
-                                                                label="Working size (BiRefNet)",
-                                                                info="Model default = the size it was trained at")
+                                                                label="Working size",
+                                                                info="Model default = the size it was trained at (RMBG-3.0 picks its own)")
                             with gr.Row(visible=s0.resolution_mode == "Custom") as custom_row:
                                 S["custom_width"] = gr.Number(value=s0.custom_width, label="Width", precision=0, step=32)
                                 S["custom_height"] = gr.Number(value=s0.custom_height, label="Height", precision=0, step=32)

@@ -1,0 +1,8 @@
+{
+  "model": "birefnet_v2_dis5k",
+  "precision": "auto",
+  "resolution_mode": "Model default",
+  "refine_foreground": true,
+  "background": "transparent",
+  "output_format": "png"
+}

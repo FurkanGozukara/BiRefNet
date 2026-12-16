@@ -191,7 +191,7 @@ class AppSettings:
     sam_hl_items: List[str] = field(default_factory=lambda: ["numbers", "labels", "outline"])
     sam_exports: List[str] = field(default_factory=lambda: ["effect", "json"])
     # Motion Capture tab (worker/mocap_job.py, rmbg_app/mocap): video of people -> SOMA skeleton animation
-    mc_engine: str = "gemx"                 # gemx (body + fingers, fixed camera)
+    mc_engine: str = "gemx"                 # gemx (body + fingers, fixed camera) | flowhmr (SOMA-X body, fixed camera)
     mc_people_text: str = "person"          # SAM 3.1 finds who to capture ("the man on the left", "person")
     mc_max_people: int = 1                  # largest N people (one animation each)
     mc_smoothing: str = "normal"            # off | weak | normal | strong

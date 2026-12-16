@@ -28,7 +28,7 @@ def _manifest() -> Dict[str, dict]:
 class ModelInfo:
     id: str
     label: str
-    family: str                              # "rmbg3" | "birefnet"
+    family: str                              # "rmbg3" | "birefnet" | "ben3" | "birefnet_v2"
     group: str
     blurb: str                               # one line for the model card
     default_size: Optional[Tuple[int, int]]  # (W, H); None = each image's own size (dynamic models)
@@ -108,7 +108,37 @@ BIREFNET_MODELS: List[ModelInfo] = [
               default_precision="fp32", best_for="Matching results of older versions."),
 ]
 
-ALL_MODELS: List[ModelInfo] = [RMBG3] + BIREFNET_MODELS
+# DINOv3-based mattes (dev_work/ben3v2/REPORT.md): one half-precision file each, no INT8 (not faster on an A6000,
+# and its mattes drifted more)
+DINO_MODELS: List[ModelInfo] = [
+    ModelInfo("ben3", "BEN3 (PramaLLC)", "ben3", "BEN3",
+              "DINOv3 ViT-B with a head that draws three candidate mattes and keeps the best one; small and fast at 1024.",
+              (1024, 1024), backbone="dinov3_vitb16", precisions=("fp16", "fp32"), default_precision="fp16",
+              badges=("Fast", "Low VRAM", "Soft edges"),
+              best_for="People, hair, beards and fur, sheer fabric and veils; quick everyday cutouts and video frames.",
+              matting=True, min_vram_gb=3.0),
+    ModelInfo("birefnet_v2_dis5k", "BiRefNet-V2 DIS5K", "birefnet_v2", "Specialized",
+              "BiRefNet-V2 with a DINOv3-L backbone trained on DIS5K: very fine structures, far steadier than v1 DIS5K.",
+              (1024, 1024), backbone="dino_v3_l", precisions=("bf16", "fp32"), default_precision="bf16",
+              badges=("Fine structures",), best_for="Thin stems, wires, spokes, lattices and plants.", min_vram_gb=6.0),
+    ModelInfo("birefnet_v2_lite_dis5k", "BiRefNet-V2 Lite DIS5K", "birefnet_v2", "Specialized",
+              "The DIS5K model with the small DINOv3-S+ backbone: a 70 MB file, about 1.8x faster than V2 DIS5K.",
+              (1024, 1024), backbone="dino_v3_s_plus", precisions=("bf16", "fp32"), default_precision="bf16",
+              badges=("Fast", "Fine structures"), best_for="Fine structures when speed matters.", min_vram_gb=5.0),
+    ModelInfo("birefnet_v2_cod", "BiRefNet-V2 COD", "birefnet_v2", "Specialized",
+              "Camouflaged object detection with the V2 architecture; unlike v1 COD it also cuts ordinary subjects cleanly.",
+              (1024, 1024), backbone="dino_v3_l", precisions=("bf16", "fp32"), default_precision="bf16",
+              best_for="Animals and objects that blend into their surroundings.", min_vram_gb=6.0),
+    ModelInfo("birefnet_v2_hrsod", "BiRefNet-V2 HRSOD", "birefnet_v2", "Specialized",
+              "Salient object detection with the V2 architecture: sharper edges than v1 HRSOD.",
+              (1024, 1024), backbone="dino_v3_l", precisions=("bf16", "fp32"), default_precision="bf16",
+              best_for="The single most eye-catching object in a scene.", min_vram_gb=6.0),
+]
+# image models the BiRefNet-style engines run (everything except RMBG-3.0)
+MATTE_FAMILIES = ("birefnet", "ben3", "birefnet_v2")
+
+# BEN3 sits beside RMBG-2.0 as an everyday model; the V2 specialists follow the v1 ones
+ALL_MODELS: List[ModelInfo] = [RMBG3] + BIREFNET_MODELS[:1] + DINO_MODELS[:1] + BIREFNET_MODELS[1:] + DINO_MODELS[1:]
 BY_ID: Dict[str, ModelInfo] = {m.id: m for m in ALL_MODELS}
 # Names used by the previous app version (presets saved with it keep working)
 LEGACY_LABELS = {
@@ -197,6 +227,11 @@ VIDEO_FILES: Dict[str, Dict[str, List[str]]] = {
     # (FP16 files serve fp16/bf16/fp32; INT8 was slower and less accurate: dev_work/mocap_gemx/REPORT.md)
     "gemx": {"int8": [], "fp16": ["gemx/gemx_vitpose77_fp16.safetensors", "gemx/gemx_pose_body_fp16.safetensors",
                                   "gemx/gemx_motion_native77_fp16.safetensors", "gemx/soma_mid.safetensors"]},
+    # Motion Capture, second engine (engines/flowhmr): SAM 3D Body + the FlowHMR generator, RGB MoCap's SOMA
+    # calibration and the SOMA-X template for the surface (FP16 ships; INT8 was not faster and drifted 13.6 mm:
+    # dev_work/mocap_flowhmr/REPORT.md)
+    "flowhmr": {"int8": [], "fp16": ["flowhmr/flowhmr_sam3d_body_fp16.safetensors", "flowhmr/flowhmr_0.46b_fp16.safetensors",
+                                     "flowhmr/flowhmr_soma_calibration.npz", "flowhmr/SOMA_template_rig.usda"]},
 }
 
 
@@ -208,13 +243,14 @@ VIDEO_MODEL_ROWS: List[Tuple[str, str, str]] = [
     ("corridorkey_green", "CorridorKey green screen", "Keys green-screen footage with spill removal."),
     ("corridorkey_blue", "CorridorKey blue screen", "Keys blue-screen footage with spill removal."),
     ("gemx", "GEM-X motion capture", "Turns a video of people into a skeleton animation (body and fingers) for 3D apps."),
+    ("flowhmr", "FlowHMR motion capture", "Second motion engine (SOMA-X body): another take on the same people."),
 ]
 
 
 # Precision the half-precision file slot ("fp16" in VIDEO_FILES) runs at: SAM 3.1 FP16 is 10x closer to FP32
 # than BF16 (dev_work/sam3/REPORT.md); Matting Anything 2 ships BF16 (its trained dtype).
 VIDEO_HALF: Dict[str, str] = {"vrmbg3": "fp16", "sam3": "fp16", "mam2": "bf16", "corridorkey_green": "fp16",
-                              "corridorkey_blue": "fp16", "gemx": "fp16"}
+                              "corridorkey_blue": "fp16", "gemx": "fp16", "flowhmr": "fp16"}
 VIDEO_LABEL: Dict[str, str] = {k: label for k, label, _b in VIDEO_MODEL_ROWS}
 
 
@@ -231,6 +267,9 @@ def video_paths(key: str, precision: str) -> Dict[str, str]:
         elif key == "gemx":
             role = ("detector" if "vitpose77" in name else "pose" if "pose_body" in name else
                     "motion" if "motion" in name else "soma")
+        elif key == "flowhmr":
+            role = ("sam3d" if "sam3d" in name else "flow" if "0.46b" in name else
+                    "calibration" if "calibration" in name else "soma_template")
         else:
             role = "weights"
         out[role] = dest
@@ -352,13 +391,23 @@ def birefnet_file(model_id: str, precision: str) -> FileSpec:
     return _spec(f"birefnet/{model_id}_{kind}.safetensors")
 
 
+def model_weights_file(model_id: str, precision: str) -> FileSpec:
+    """The one weights file of a BiRefNet-style model (BEN3 and V2 keep one half-precision file for every mode)."""
+    m = resolve(model_id)
+    if m.family == "ben3":
+        return _spec("ben3/ben3_fp16.safetensors")
+    if m.family == "birefnet_v2":
+        return _spec(f"birefnet_v2/{m.id}_bf16.safetensors")
+    return birefnet_file(model_id, precision)
+
+
 def files_for(model_id: str, precision: str, te_precision: str = "int8") -> List[FileSpec]:
     """Every file one model needs at the given precision."""
     m = resolve(model_id)
     if is_custom(m.id):
         return []  # your own file: nothing to download
-    if m.family == "birefnet":
-        return [birefnet_file(m.id, precision)]
+    if m.family in MATTE_FAMILIES:
+        return [model_weights_file(m.id, precision)]
     specs = [_spec(r) for r in RMBG3_CONFIG_FILES]
     specs.append(_spec(RMBG3_WEIGHTS["vae"]))
     specs.append(_spec(RMBG3_WEIGHTS["dit_int8" if precision == "int8" else "dit_bf16"]))
@@ -385,11 +434,18 @@ def download_groups() -> Dict[str, List[FileSpec]]:
         if key == "gemx":
             groups["Motion Capture: GEM-X + face expressions (~3.6 GB)"] = specs + [face_model_file()]
             continue
+        if key == "flowhmr":
+            groups["Motion Capture: FlowHMR engine (~3.2 GB)"] = specs
+            continue
         if specs:
             groups[f"Video: {label}"] = specs
             video_all += specs
     if video_all:
         groups["Video: all video models (VRMBG-3.0, SAM 3.1, Matting Anything 2, CorridorKey)"] = video_all
+    groups["BEN3 + BiRefNet-V2 specialists (~2.2 GB)"] = [model_weights_file(m.id, m.default_precision)
+                                                           for m in DINO_MODELS]
     for m in BIREFNET_MODELS:
         groups[f"{m.label} (INT8 + FP16)"] = [birefnet_file(m.id, "int8"), birefnet_file(m.id, "fp16")]
+    for m in DINO_MODELS:
+        groups[f"{m.label} ({m.default_precision.upper()})"] = [model_weights_file(m.id, m.default_precision)]
     return groups

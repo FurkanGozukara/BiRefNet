@@ -87,3 +87,20 @@ def test_custom_models_discovered(tmp_path, monkeypatch):
 def test_file_tag_is_path_safe():
     assert catalog.file_tag("rmbg_3_0") == "rmbg_3_0"
     assert catalog.file_tag("custom:my net:v2.pth") == "custom_my_net_v2"
+
+
+def test_dino_models_run_their_own_half_precision():
+    """BEN3 and BiRefNet-V2 have one half-precision file and no INT8: an INT8 (or other unsupported) setting
+    runs them in their own half precision, on the CPU in FP32."""
+    from types import SimpleNamespace
+
+    from rmbg_app.worker.runner import Runner
+
+    cuda, cpu = SimpleNamespace(device="cuda"), SimpleNamespace(device="cpu")
+    for mid, half in (("ben3", "fp16"), ("birefnet_v2_dis5k", "bf16"), ("birefnet_v2_lite_dis5k", "bf16")):
+        m = catalog.resolve(mid)
+        for p in ("auto", "int8", "fp16", "bf16"):
+            assert Runner.resolve_precision(cuda, AppSettings(precision=p), m) == (p if p in m.precisions else half)
+        assert Runner.resolve_precision(cuda, AppSettings(precision="fp32"), m) == "fp32"
+        assert Runner.resolve_precision(cpu, AppSettings(precision="int8"), m) == "fp32"
+        assert catalog.files_for(mid, "int8") == catalog.files_for(mid, half)  # one file for every mode

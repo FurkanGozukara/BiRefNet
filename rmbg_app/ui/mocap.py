@@ -2,7 +2,7 @@
 Unity and Unreal, with an animated 3D view in the browser.
 
 Who to capture is found and followed by SAM 3.1 (a text such as "person" or "the man on the left"; the N largest
-matches get one animation each). The engine (GEM-X) reconstructs world motion for a fixed camera; then optional
+matches get one animation each). The engine (GEM-X or FlowHMR) reconstructs world motion for a fixed camera; then optional
 smoothing, the feet put on the floor and the frame rate of the exports. Outputs: FBX (Blender / Maya / Unity), BVH,
 Unreal Engine 5 Manny / Quinn FBX (retargeted to the stock mannequin), an animated GLB (shown here in 3D), a preview
 video (skeleton and body over the source, beside a 3D side view) and the motion data (.npz). GPU work:
@@ -18,7 +18,8 @@ import gradio as gr
 
 from .. import presets
 
-ENGINE_CHOICES = [("GEM-X · body + fingers, fixed camera", "gemx")]
+ENGINE_CHOICES = [("GEM-X · body + fingers, fixed camera", "gemx"),
+                  ("FlowHMR · body + fingers, fixed camera", "flowhmr")]
 SMOOTHING_CHOICES = [("Off", "off"), ("Weak", "weak"), ("Normal", "normal"), ("Strong", "strong")]
 FLOOR_CHOICES = [("Feet on the floor", "auto"), ("As estimated", "off")]
 REST_CHOICES = [("SOMA bind pose", "native"), ("T-pose", "t"), ("A-pose", "a")]
@@ -58,7 +59,8 @@ def build(S: dict, s0, step) -> SimpleNamespace:
                                                info="The largest N matches, one animation each")
             with gr.Group(elem_classes="rm-card"):
                 step("3", "Motion")
-                S["mc_engine"] = gr.Radio(ENGINE_CHOICES, value=s0.mc_engine, label="Engine")
+                S["mc_engine"] = gr.Radio(ENGINE_CHOICES, value=s0.mc_engine, label="Engine",
+                                          info="Two different models: try the other one when a pose comes out wrong")
                 S["mc_smoothing"] = gr.Radio(SMOOTHING_CHOICES, value=s0.mc_smoothing, label="Smoothing",
                                              info="Removes jitter; Strong also softens fast moves")
                 with gr.Row():

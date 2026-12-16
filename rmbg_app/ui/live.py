@@ -175,10 +175,10 @@ const load = async () => {
       return;
     }
     const cell = (v) => v.ready ? `<span class="rm-pill done">✔ ${gb(v.size)}</span>` : `<span class="rm-pill queued">${gb(v.size)}</span>`;
-    const need = !m.int8.ready || (m.full && !m.full.ready);
+    const need = (m.int8 && !m.int8.ready) || (m.full && !m.full.ready);
     h += `<tr><td><b>${esc(m.label)}</b><div class="rm-info">${esc(m.best_for)}</div></td><td class="rm-info">${esc(m.group)}</td>
-      <td>${cell(m.int8)}</td><td>${m.full ? cell(m.full) : '-'}</td>
-      <td>${!m.int8.ready ? `<button class="rm-mini go" data-id="${m.id}" data-p="int8">⬇ INT8</button>` : ''}${m.full && !m.full.ready ? `<button class="rm-mini" data-id="${m.id}" data-p="${m.full_key}">⬇ ${m.full_key.toUpperCase()}</button>` : ''}${!need ? '<span class="rm-info">Ready</span>' : ''}</td></tr>`;
+      <td>${m.int8 ? cell(m.int8) : '<span class="rm-info">no INT8 file</span>'}</td><td>${m.full ? cell(m.full) : '-'}</td>
+      <td>${m.int8 && !m.int8.ready ? `<button class="rm-mini go" data-id="${m.id}" data-p="int8">⬇ INT8</button>` : ''}${m.full && !m.full.ready ? `<button class="rm-mini" data-id="${m.id}" data-p="${m.full_key}">⬇ ${m.full_key.toUpperCase()}</button>` : ''}${!need ? '<span class="rm-info">Ready</span>' : ''}</td></tr>`;
   });
   if (d.custom_dir) h += `<tr><td colspan="5" class="rm-info">🧩 Your own BiRefNet checkpoints (.safetensors, .pth): put them in <b>${esc(d.custom_dir)}</b> and click <b>Rescan custom models</b>; they appear in every model list as "Custom: name".</td></tr>`;
   root.innerHTML = h + '</tbody></table>';
@@ -251,7 +251,7 @@ def model_card_html(model_id: str, precision_label: str = "") -> str:
         ico = "✨"
     elif m.default_size:
         res = f"{m.default_size[0]}×{m.default_size[1]}"
-        ico = "🧩" if catalog.is_custom(m.id) else ("🧠" if m.backbone == "swin_v1_l" else "⚡")
+        ico = "🧩" if catalog.is_custom(m.id) else ("🧠" if m.backbone in ("swin_v1_l", "dino_v3_l") else "⚡")
     else:
         res = "each image's own size"
         ico = "📐"

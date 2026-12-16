@@ -1,10 +1,10 @@
 """Motion Capture job (kind "mocap"): a video of people -> SOMA Native77 animation and its exports.
 
-1. The clip [start, end) is read at the engine's working rate (GEM-X: 30 fps; each output frame takes the nearest
+1. The clip [start, end) is read at the engines' working rate (30 fps; each output frame takes the nearest
    source frame, so 25 / 60 fps clips work too).
 2. SAM 3.1 follows every match of the "Who to capture" text; the N largest (summed box area) are captured.
-3. GEM-X reconstructs each person's world motion (fixed camera); optional finger smoothing and resampling to the
-   export frame rate (rmbg_app/mocap/smoothing.py).
+3. GEM-X or FlowHMR reconstructs each person's world motion (fixed camera); optional finger smoothing and resampling
+   to the export frame rate (rmbg_app/mocap/smoothing.py).
 4. Exports (rmbg_app/mocap): FBX, BVH, UE5 Manny / Quinn FBX, animated GLB (always made: it is the tab's 3D view),
    the motion data (.npz) and a preview video (skeleton and body over the source, optionally beside a 3D side view).
 """
@@ -101,8 +101,9 @@ class MocapJob:
         return out
 
     def engine(self):
-        self.r.free_for_video({"gemx"}, self.s)
-        return self.r.get_video_engine(self.jid, "gemx", self.s)
+        key = self.s.mc_engine if self.s.mc_engine in ("gemx", "flowhmr") else "gemx"
+        self.r.free_for_video({key}, self.s)
+        return self.r.get_video_engine(self.jid, key, self.s)
 
     def run(self) -> dict:
         import importlib.util
@@ -165,15 +166,18 @@ class MocapJob:
         for i, boxes in enumerate(people):
             lo = 0.15 + i * span
             try:
-                res = eng.reconstruct(frames, fps=WORK_FPS, boxes=boxes,
-                                      options={"smoothing": s.mc_smoothing, "floor": s.mc_floor,
-                                               "vertices": need_vertices},
+                opts = ({"vertices": need_vertices, "low_memory": bool(getattr(eng, "app_low_memory", False))}
+                        if getattr(eng, "NAME", "") == "flowhmr" else
+                        {"smoothing": s.mc_smoothing, "floor": s.mc_floor, "vertices": need_vertices})
+                res = eng.reconstruct(frames, fps=WORK_FPS, boxes=boxes, options=opts,
                                       progress=self.stage(f"Person {i + 1}/{len(people)}", lo, lo + span),
                                       cancel=self.r.cancel)
             except Exception as exc:
                 if type(exc).__name__ == "Cancelled":
                     raise JobCancelled() from exc
                 raise
+            if getattr(eng, "NAME", "") == "flowhmr" and s.mc_smoothing in sm.LEVELS:
+                res = sm.smooth_motion(res, s.mc_smoothing, reground=False)  # GEM-X smooths inside its engine
             res.frame_index = np.arange(res.frames, dtype=np.int64)
             res.person = {**(res.person or {}), "id": i + 1, "label": f"person{i + 1}", "text": text}
             results30.append(res)

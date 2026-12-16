@@ -122,3 +122,59 @@ def test_shared_world_places_people_by_the_shared_camera():
     alpha, beta, radius = scene.view_camera(out)
     assert 55 <= beta <= 85 and radius >= 2.0 and -180 <= alpha <= 180
     assert all(type(x) is float for x in (alpha, beta, radius))  # numpy floats reach the browser as strings
+
+
+def test_engine_follows_the_setting():
+    """The Engine radio picks GEM-X or FlowHMR; an unknown saved value falls back to GEM-X."""
+    from rmbg_app.worker.mocap_job import MocapJob
+
+    class R:
+        def __init__(self):
+            self.calls = []
+
+        def free_for_video(self, keep, s):
+            self.calls.append(("free", tuple(keep)))
+
+        def get_video_engine(self, jid, key, s):
+            self.calls.append(("load", key))
+            return key
+
+    for value, key in (("gemx", "gemx"), ("flowhmr", "flowhmr"), ("old", "gemx")):
+        r = R()
+        job = MocapJob(r, {"id": "j", "settings": {"mc_engine": value}})
+        assert job.engine() == key and r.calls == [("free", (key,)), ("load", key)]
+
+
+def test_flowhmr_skin_weights_reproduce_its_surface():
+    """FlowHMR's dense skin weights become the rig's influences without dropping any; linear blend skinning with
+    world @ inv(rest) then gives back the engine's surface, so bind_mesh / re-skinning / GLB work as for GEM-X."""
+    from rmbg_app.engines.flowhmr.engine import FlowHmrEngine
+    from rmbg_app.mocap.export import bind_mesh
+    from rmbg_app.mocap.result import MotionResult, SomaRig
+    from scipy.spatial.transform import Rotation
+
+    rng = np.random.default_rng(0)
+    J, V, T = 6, 40, 3
+    dense = np.where(rng.random((V, J)) < 0.5, rng.random((V, J)), 0.0)
+    dense[np.arange(V), rng.integers(0, J, V)] += 0.5
+    dense /= dense.sum(1, keepdims=True)
+    joints, weights = FlowHmrEngine._sparse_skin(dense)
+    back = np.zeros_like(dense)
+    np.add.at(back, (np.arange(V)[:, None], joints.astype(np.int64)), weights)
+    np.testing.assert_allclose(back, dense, atol=1e-6)
+    # the engine's skinning: p = sum_j w_j (R_j (skin - bind_j) + pos_j) with world = [R_j basis | pos_j]
+    basis = Rotation.random(J, random_state=1).as_matrix()
+    bind = rng.normal(size=(J, 3))
+    rest = np.tile(np.eye(4), (J, 1, 1))
+    rest[:, :3, :3], rest[:, :3, 3] = basis, bind
+    rot = Rotation.random(T * J, random_state=2).as_matrix().reshape(T, J, 3, 3)
+    pos = rng.normal(size=(T, J, 3))
+    world = np.tile(np.eye(4), (T, J, 1, 1))
+    world[..., :3, :3], world[..., :3, 3] = rot @ basis, pos
+    skin = rng.normal(size=(V, 3))
+    verts = np.einsum("vj,tjvi->tvi", dense, np.einsum("tjab,vjb->tjva", rot, skin[:, None] - bind[None]) + pos[:, :, None])
+    rig = SomaRig(names=np.array(["Hips"] + [f"j{k}" for k in range(1, J)]), parents=np.array([-1, 0, 1, 2, 3, 4]),
+                  rest=rest.astype(np.float32), ends=np.zeros((J, 3), np.float32),
+                  faces=np.array([[0, 1, 2]], np.uint32), skin_joints=joints, skin_weights=weights)
+    res = MotionResult(rig=rig, world=world.astype(np.float32), fps=30.0, vertices=verts.astype(np.float32))
+    np.testing.assert_allclose(bind_mesh(res, 1)["vertices"], skin, atol=2e-4)
