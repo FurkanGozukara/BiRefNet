@@ -54,3 +54,15 @@ def test_unpaused_queue_resumes_and_saves_the_pause(monkeypatch, tmp_path):
         if json.loads(f.read_text(encoding="utf-8")).get("paused") is True:
             break
     assert json.loads(f.read_text(encoding="utf-8"))["paused"] is True
+
+
+def test_saver_keeps_its_own_state_file(monkeypatch, tmp_path):
+    """A test's manager must never write into the real app_state/queue.json after the test ends (it did: the saver
+    thread read the module-level STATE_FILE at write time, so a dev app resumed the test's fake jobs)."""
+    qm, f = _start(monkeypatch, tmp_path, {"jobs": []})
+    other = tmp_path / "other.json"
+    monkeypatch.setattr(qmod, "STATE_FILE", other)  # what monkeypatch's undo does to the global after a test
+    qm.set_paused(True)
+    time.sleep(1.3)  # one saver tick
+    assert not other.exists()
+    assert json.loads(f.read_text(encoding="utf-8"))["paused"] is True

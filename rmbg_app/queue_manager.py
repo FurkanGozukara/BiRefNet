@@ -38,6 +38,7 @@ class QueueManager:
         self.worker = WorkerClient(self._on_event, env=env)
         self._dirty = False
         self._save_lock = threading.Lock()
+        self._state_file = STATE_FILE  # bound once: a saver thread never writes to a file another instance owns
         self._load()
         threading.Thread(target=self._saver, daemon=True).start()
         if any(j["status"] == "queued" for j in self.jobs.values()):
@@ -46,7 +47,7 @@ class QueueManager:
     # ------------------------------------------------------------------ persistence
     def _load(self):
         try:
-            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            data = json.loads(self._state_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
         self.paused = bool(data.get("paused", False))  # a paused queue stays paused after a restart
@@ -69,9 +70,9 @@ class QueueManager:
                 keep = [dict(j, items=j.get("items", [])[-50:]) for j in self.jobs.values()]
                 paused = self.paused
             try:
-                tmp = STATE_FILE.with_suffix(".tmp")
+                tmp = self._state_file.with_suffix(".tmp")
                 tmp.write_text(json.dumps({"paused": paused, "jobs": keep[-300:]}, indent=1), encoding="utf-8")
-                os.replace(tmp, STATE_FILE)
+                os.replace(tmp, self._state_file)
             except OSError:
                 pass
 
