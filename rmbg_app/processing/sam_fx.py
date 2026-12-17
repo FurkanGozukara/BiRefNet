@@ -625,14 +625,61 @@ def save_object_masks(out_dir: Path, stem: str, masks: Dict[int, np.ndarray], la
 
 
 HARDEN = 6.0  # SAM 3.1 probability -> alpha slope: p >= 0.59 is opaque, p <= 0.41 transparent (a 1-2 px edge)
+WEAK = 0.3  # uncertain parts (p >= WEAK) joined to an object's confident part (p >= 0.5) belong to the object
+
+
+def _attached(reach: np.ndarray, core: np.ndarray) -> np.ndarray:
+    """The connected parts (8-neighbour) of ``reach`` that touch ``core``."""
+    from scipy import ndimage
+
+    lab, n = ndimage.label(reach, structure=ndimage.generate_binary_structure(reach.ndim, reach.ndim))
+    keep = np.zeros(n + 1, bool)
+    keep[np.unique(lab[core])] = True
+    keep[0] = False
+    return keep[lab]
+
+
+def _box(reach: np.ndarray):
+    """Bounding slices of a 2-D boolean (labelling only looks there: a small object in a 6000 px photo stays cheap)."""
+    rows, cols = np.flatnonzero(reach.any(1)), np.flatnonzero(reach.any(0))
+    return slice(int(rows[0]), int(rows[-1]) + 1), slice(int(cols[0]), int(cols[-1]) + 1)
 
 
 def harden(m):
-    """SAM 3.1 mask probabilities -> a solid alpha with a short soft edge. Used as alpha directly, the probabilities
-    left low-confidence insides half see-through (a chest's coins, a bottle's label). numpy or torch."""
+    """SAM 3.1 mask probabilities -> a solid alpha with a short soft edge. numpy or torch, same shape.
+
+    Used as alpha directly, the probabilities left low-confidence insides half see-through; a plain ramp around 0.5
+    (V1.0) made them worse, because SAM 3.1 gives the parts it is unsure belong to the object p of about 0.4-0.5
+    (the bedroll strapped on a backpack, the coin pile in a chest: 0.47 / 0.51 mean, 0.38 / 0.41 after the ramp).
+    Hysteresis keeps them: pixels with p >= WEAK that are joined to the object's confident part (p >= 0.5) get the
+    same short ramp centred on WEAK, so they are solid and their outer edge stays soft; everything else (holes,
+    background gaps, stray specks: SAM 3.1 gives them p < 0.2) keeps the ramp around 0.5."""
+    lo = WEAK - 0.5 / HARDEN  # the lifted ramp reaches 0 here: the joined region ends where its alpha is 0
     if torch is not None and torch.is_tensor(m):
-        return ((m.float() - 0.5) * HARDEN + 0.5).clamp_(0.0, 1.0)
-    return np.clip((np.asarray(m, np.float32) - 0.5) * HARDEN + 0.5, 0.0, 1.0)
+        p = m.float()
+        a = ((p - 0.5) * HARDEN + 0.5).clamp_(0.0, 1.0)
+        reach, core = p > lo, p >= 0.5
+        if p.ndim != 2 or not bool(core.any()) or not bool((reach & ~core).any()):
+            if p.ndim == 2:
+                return a
+            return torch.from_numpy(harden(p.detach().cpu().numpy())).to(p.device)
+        r_np = reach.cpu().numpy()
+        ys, xs = _box(r_np)
+        att = torch.zeros_like(reach)
+        att[ys, xs] = torch.from_numpy(_attached(r_np[ys, xs], core[ys, xs].cpu().numpy())).to(p.device)
+        return torch.where(att, torch.maximum(a, ((p - WEAK) * HARDEN + 0.5).clamp_(0.0, 1.0)), a)
+    p = np.asarray(m, np.float32)
+    a = np.clip((p - 0.5) * HARDEN + 0.5, 0.0, 1.0)
+    reach, core = p > lo, p >= 0.5
+    if not core.any() or not (reach & ~core).any():
+        return a
+    att = np.zeros(p.shape, bool)
+    if p.ndim == 2:
+        ys, xs = _box(reach)
+        att[ys, xs] = _attached(reach[ys, xs], core[ys, xs])
+    else:
+        att = _attached(reach, core)
+    return np.where(att, np.maximum(a, np.clip((p - WEAK) * HARDEN + 0.5, 0.0, 1.0)), a)
 
 
 def save_cutouts(out_dir: Path, stem: str, rgb: np.ndarray, masks: Dict[int, np.ndarray], labels: Dict[int, str],

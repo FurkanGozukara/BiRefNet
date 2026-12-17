@@ -488,12 +488,50 @@ def test_cut_detector_dark_footage_and_bursts(tmp_path):
 
 
 def test_harden_makes_sam_probabilities_solid():
-    p = np.array([0.3, 0.45, 0.5, 0.55, 0.7, 0.95], np.float32)
-    h = fx.harden(p)
-    assert h[0] == 0 and h[-1] == 1 and h[-2] == 1 and abs(h[2] - 0.5) < 1e-6 and 0 < h[1] < 0.5 < h[3] < 1
+    # each value on its own (zeros between them): uncertain values joined to nothing keep the plain ramp around
+    # 0.5, confident ones (p >= 0.5) are solid
+    p = np.array([0.3, 0, 0.45, 0, 0.5, 0, 0.55, 0, 0.7, 0, 0.95], np.float32)
+    h = fx.harden(p)[::2]
+    assert h[0] == 0 and abs(h[1] - ((0.45 - 0.5) * fx.HARDEN + 0.5)) < 1e-6 and np.all(h[2:] == 1)
     import torch
 
-    assert torch.allclose(fx.harden(torch.tensor(p)), torch.tensor(h))
+    assert torch.allclose(fx.harden(torch.tensor(p))[::2], torch.tensor(h))
+
+
+def _sheet():
+    """A backpack (p 0.9) with a bedroll strapped on (p 0.45, joined to it), a gap between its strap and its body
+    (p 0.1), a soft outer edge, and a separate uncertain blob (p 0.45) that touches nothing."""
+    p = np.zeros((120, 160), np.float32)
+    p[40:100, 30:90] = 0.9                       # body
+    p[25:40, 30:90] = 0.45                       # bedroll on top, joined to the body
+    p[60:80, 50:70] = 0.1                        # gap (background seen through a strap loop)
+    for k, v in enumerate((0.42, 0.33, 0.24, 0.15, 0.06)):
+        p[40:100, 90 + k] = v                    # soft right edge, 5 px
+    p[40:60, 120:140] = 0.45                     # a separate uncertain blob
+    return p
+
+
+def test_harden_keeps_uncertain_parts_joined_to_an_object_solid():
+    """V1.0 regression (card 17): the bedroll on the backpack and the coin pile in the chest have SAM 3.1 p of about
+    0.4-0.5; the plain ramp made them see-through (mean alpha 0.38 / 0.41). Joined to the object they are solid,
+    while holes, separate specks and the soft edge stay as they were."""
+    p = _sheet()
+    a = fx.harden(p)
+    assert a[25:40, 30:90].min() == 1.0                      # the bedroll is solid
+    assert a[40:100, 30:90][p[40:100, 30:90] > 0.5].min() == 1.0
+    assert a[60:80, 50:70].max() == 0.0                      # the gap stays clear
+    assert a[40:60, 120:140].max() < 0.25                    # the separate blob is not lifted
+    edge = a[70, 89:96]
+    assert edge[0] == 1.0 and edge[-1] == 0.0 and np.all(np.diff(edge) <= 0)
+    assert ((edge > 0.05) & (edge < 0.95)).sum() >= 1        # the edge keeps a soft step
+    assert abs(float(a[70, 91]) - min(1.0, (0.33 - fx.WEAK) * fx.HARDEN + 0.5)) < 1e-6
+    import torch
+
+    t = fx.harden(torch.tensor(p))
+    assert torch.is_tensor(t) and t.shape == p.shape and torch.allclose(t, torch.tensor(a))
+    assert torch.allclose(fx.harden(torch.tensor(p)[None]), torch.tensor(a)[None])  # other shapes go through numpy
+    empty = np.full((8, 8), 0.45, np.float32)                # no confident part: nothing to join to
+    assert np.allclose(fx.harden(empty), (0.45 - 0.5) * fx.HARDEN + 0.5)
 
 
 class SoftSAM(FakeSAM):

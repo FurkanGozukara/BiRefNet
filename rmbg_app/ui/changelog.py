@@ -52,6 +52,8 @@ Windows and Linux (RunPod, SimplePod, Massed Compute).
   background; colour splash; spotlight; silhouettes; a new background colour or picture.
 - Matting Anything 2 soft edges; per-object masks and cut-outs, 16-bit ID map, JSON, COCO polygons, YOLO-seg and
   counts, for pictures, folders and videos.
+- Cut-outs keep solid parts solid when SAM 3.1 is unsure they belong to the object (a bedroll on a backpack, the
+  coins in a chest came out see-through), with the same soft edges.
 
 **🟩 Green Screen Keyer (CorridorKey)**
 
