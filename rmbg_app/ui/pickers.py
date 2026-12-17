@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import subprocess
 import sys
 import threading
@@ -115,3 +116,33 @@ def frame_folders_note(items) -> str:
                     continue
                 notes.append(f' · PNG frames: <b>{html.escape(Path(p).name)}</b> ({n} files)')
     return "".join(dict.fromkeys(notes))
+
+
+def open_folder(path: str):
+    """Open a folder in the system file manager (Explorer on Windows); creates it first."""
+    from ..config import OUTPUTS_DIR
+
+    path = os.path.abspath(path or OUTPUTS_DIR)
+    os.makedirs(path, exist_ok=True)
+    try:
+        if platform.system() == "Windows":
+            os.startfile(path)  # noqa: S606
+        elif platform.system() == "Darwin":
+            subprocess.Popen(["open", path])
+        else:
+            subprocess.Popen(["xdg-open", path])
+        return gr.Info(f"Opened {path}")
+    except Exception as exc:
+        return gr.Warning(f"Could not open the folder ({exc}). Path: {path}")
+
+
+def job_folder(qm, jid: str, output_dir: str, sub: str) -> str:
+    """The folder to open for a tab: its last job's own folder (summary output_dir) once that job has finished and
+    the folder exists, else the tab's outputs root, <job or settings output folder>/<sub>."""
+    from ..config import OUTPUTS_DIR
+
+    j = (qm.get(jid) if (qm is not None and jid) else None) or {}
+    done = str((j.get("summary") or {}).get("output_dir") or "")
+    if done and os.path.isdir(done):
+        return done
+    return str(Path(j.get("output_dir") or output_dir or OUTPUTS_DIR) / sub)

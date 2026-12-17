@@ -19,7 +19,7 @@ import gradio as gr
 from .. import presets
 
 from ..settings import CK_HINTS, CK_OUTPUTS, CORRIDORKEY_SCREENS, VIDEO_OUTPUTS
-from .pickers import folder_field, frame_folders_note
+from .pickers import folder_field, frame_folders_note, job_folder, open_folder
 
 MEDIA_CHOICES = [("Picture", "image"), ("Video", "video"), ("Folder of pictures", "folder")]
 HINT_CHOICES = list(CK_HINTS.items())
@@ -129,6 +129,7 @@ def build(S: dict, s0, step) -> SimpleNamespace:
                 c.files = gr.File(label="All outputs", file_count="multiple", interactive=False)
                 c.result = gr.HTML(info_html("Add footage, press <b>Preview frame</b> to check the key, adjust, then "
                                              "<b>Key</b>."), padding=False)
+                c.open = gr.Button("📂 Open output folder", elem_classes="rm-small", elem_id="rm-keyer-open")
     return c
 
 
@@ -140,6 +141,9 @@ def _first_picture(folder: str, recursive: bool):
 
 def wire(c: SimpleNamespace, S: dict, qm, collect, COMP: list, st_prev, st_run, vinfo):
     hidden = dict(show_progress="hidden")
+    # the folder of this tab's last finished job, else its outputs root (<output folder>/keyer)
+    c.open.click(lambda jid, d: open_folder(job_folder(qm, jid, d, "keyer")), inputs=[st_run, S["output_dir"]],
+                 outputs=None)
 
     def media_changed(m):
         v, f = m == "video", m == "folder"

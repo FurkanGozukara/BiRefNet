@@ -40,6 +40,8 @@ Windows and Linux (RunPod, SimplePod, Massed Compute).
   own FFmpeg arguments).
 - Outputs: transparent WebM, ProRes 4444 with alpha, MP4 on a colour or a picture, green screen, mask video and PNG
   frames, with the original sound.
+- **📂 Open output folder** under the result on the Video, Object Studio, Green Screen Keyer and Motion Capture
+  tabs: it opens the folder of the last finished job (or the tab's outputs folder).
 
 **🎯 Object Studio (Meta SAM 3.1)**
 

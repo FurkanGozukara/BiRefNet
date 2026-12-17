@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import platform
-import subprocess
 import sys
 import threading
 import time
@@ -24,7 +22,7 @@ from ..processing import encoding as enc
 from . import live
 from . import changelog, keyer, mocap, studio
 from . import subject as subj
-from .pickers import folder_field, frame_folders_note
+from .pickers import folder_field, frame_folders_note, job_folder, open_folder
 
 PREVIEW_DIR = Path(os.environ.get("GRADIO_TEMP_DIR") or (Path(TEMP_DIR) / "gradio")) / "previews"  # no cache copy
 PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
@@ -81,21 +79,6 @@ PREVIEW_SECONDS = 3.0
 def step(n: str, title: str, hint: str = "") -> gr.HTML:
     return gr.HTML(f'<div class="rm-step"><b>{n}</b>{title}<span>{hint}</span></div>', padding=False,
                    apply_default_css=False)
-
-
-def open_folder(path: str):
-    path = os.path.abspath(path or OUTPUTS_DIR)
-    os.makedirs(path, exist_ok=True)
-    try:
-        if platform.system() == "Windows":
-            os.startfile(path)  # noqa: S606
-        elif platform.system() == "Darwin":
-            subprocess.Popen(["open", path])
-        else:
-            subprocess.Popen(["xdg-open", path])
-        return gr.Info(f"Opened {path}")
-    except Exception as exc:
-        return gr.Warning(f"Could not open the folder ({exc}). Path: {path}")
 
 
 def model_line(model_id: str) -> str:
@@ -569,6 +552,8 @@ def build_ui(qm) -> gr.Blocks:
                             video_out = gr.Video(label="Preview", height=420, interactive=False, autoplay=True, loop=True)
                             video_files = gr.File(label="All outputs", file_count="multiple", interactive=False)
                             video_info = gr.HTML(padding=False)
+                            video_open = gr.Button("📂 Open output folder", elem_classes="rm-small",
+                                                   elem_id="rm-video-open")
 
             # ======================================================== SAM 3.1 studio
             with gr.Tab("🎯 Object Studio", id="studio"):
@@ -1104,6 +1089,8 @@ def build_ui(qm) -> gr.Blocks:
         video_add.click(lambda *a: submit_video(False, False, *a), inputs=VID_INPUTS,
                         outputs=[st_video_job, video_info], show_progress="hidden")
 
+        video_open.click(lambda jid, d: open_folder(job_folder(qm, jid, d, "videos")),
+                         inputs=[st_video_job, S["output_dir"]], outputs=None)
         studio.wire(sc, S, qm, collect, COMP, st_sam_find_job, st_sam_job, _vinfo)
         keyer.wire(kc, S, qm, collect, COMP, st_ck_prev_job, st_ck_job, _vinfo)
         mocap.wire(mc, S, qm, collect, COMP, st_mc_job, _vinfo)

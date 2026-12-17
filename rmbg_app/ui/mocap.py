@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import gradio as gr
 
 from .. import presets
+from .pickers import job_folder, open_folder
 
 ENGINE_CHOICES = [("GEM-X · body + fingers, fixed camera", "gemx"),
                   ("FlowHMR · body + fingers, fixed camera", "flowhmr")]
@@ -132,11 +133,15 @@ def build(S: dict, s0, step) -> SimpleNamespace:
                 c.result = gr.HTML(info_html("Upload a clip, say who to capture and press <b>Capture Motion</b>. "
                                              "<b>Try 3 s</b> checks the person and the settings first."),
                                    padding=False)
+                c.open = gr.Button("📂 Open output folder", elem_classes="rm-small", elem_id="rm-mc-open")
     return c
 
 
 def wire(c: SimpleNamespace, S: dict, qm, collect, COMP: list, st_run, vinfo):
     hidden = dict(show_progress="hidden")
+    # the folder of this tab's last finished job, else its outputs root (<output folder>/mocap)
+    c.open.click(lambda jid, d: open_folder(job_folder(qm, jid, d, "mocap")), inputs=[st_run, S["output_dir"]],
+                 outputs=None)
 
     def vid_loaded(vid):
         if not vid:

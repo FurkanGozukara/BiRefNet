@@ -19,7 +19,7 @@ from PIL import Image
 from .. import presets
 from ..processing import sam_fx as fx
 from . import subject as subj
-from .pickers import folder_field, frame_folders_note
+from .pickers import folder_field, frame_folders_note, job_folder, open_folder
 
 MEDIA_CHOICES = [("Picture", "image"), ("Video", "video"), ("Folder of pictures", "folder")]
 TOOLS = ["✚ Include", "✖ Exclude", "▭ Box", "★ Example box"]
@@ -135,6 +135,7 @@ def build(S: dict, s0, step) -> SimpleNamespace:
                 c.out_vid = gr.Video(label="Result", interactive=False, height=420, visible=False, autoplay=True, loop=True)
                 c.files = gr.File(label="All outputs", file_count="multiple", interactive=False)
                 c.result = gr.HTML(padding=False)
+                c.open = gr.Button("📂 Open output folder", elem_classes="rm-small", elem_id="rm-studio-open")
     c.st = gr.State(_empty())
     return c
 
@@ -199,6 +200,9 @@ def prompt_extra(st: dict, concepts_text: str, media: str) -> dict:
 # ------------------------------------------------------------------------------------------------ events
 def wire(c: SimpleNamespace, S: dict, qm, collect, COMP: list, st_find, st_run, vinfo):
     hidden = dict(show_progress="hidden")
+    # the folder of this tab's last finished job, else its outputs root (<output folder>/sam3)
+    c.open.click(lambda jid, d: open_folder(job_folder(qm, jid, d, "sam3")), inputs=[st_run, S["output_dir"]],
+                 outputs=None)
     reset_keep = (gr.update(choices=[], value=[], visible=False),)
 
     def media_changed(m):

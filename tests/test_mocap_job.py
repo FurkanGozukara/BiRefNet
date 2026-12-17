@@ -94,6 +94,7 @@ def test_viewer_undo_resets_to_the_start_view():
 
     S = {}
     with gr.Blocks() as demo:
+        S["output_dir"] = gr.Textbox()  # the shared Output folder (📂 Open output folder reads it)
         st = gr.State()
         c = mocap.build(S, AppSettings(), lambda *a: None)
         mocap.wire(c, S, Queue(), lambda vals: AppSettings(), list(S.values()), st, lambda v: {})
