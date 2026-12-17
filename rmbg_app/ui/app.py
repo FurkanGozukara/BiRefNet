@@ -155,6 +155,30 @@ def save_preview(img: Image.Image, tag: str, max_side: int = 1400) -> str:
     return p
 
 
+def view_layers(view_mode: str, rgb: np.ndarray, alpha: np.ndarray, post: Any,
+                before: Optional[str] = None) -> tuple:
+    """(before, after) preview paths of the result slider for one view.
+
+    The slider sizes its box from the before layer and draws the after layer over it. "Side by side" already
+    shows the original next to the cutout and is about twice as wide, so with the original as the before layer
+    the wide picture filled only the top band of the box and the original showed through below it. In that
+    view both layers get the side-by-side picture, so the box shows it alone."""
+    from ..processing.postprocess import compose, make_preview
+
+    if view_mode == "Mask":
+        out = make_preview(rgb, alpha, "mask")
+    elif view_mode == "Overlay":
+        out = make_preview(rgb, alpha, "overlay")
+    elif view_mode == "Side by side":
+        out = make_preview(rgb, alpha, "side_by_side", cutout=compose(rgb, alpha, post, device="cpu"))
+    else:
+        out = compose(rgb, alpha, post, device="cpu")
+    after = save_preview(out if isinstance(out, Image.Image) else Image.fromarray(out), "after")
+    if view_mode == "Side by side":
+        return after, after
+    return before or save_preview(Image.fromarray(rgb), "before"), after
+
+
 def thumb_of(path: str, max_side: int = 512) -> str:
     key = hashlib.md5(f"{path}:{os.path.getmtime(path) if os.path.exists(path) else 0}".encode()).hexdigest()[:16]
     p = PREVIEW_DIR / f"t_{key}.webp"
@@ -773,7 +797,7 @@ def build_ui(qm) -> gr.Blocks:
 
         def recompose(single, view_mode, quick, *vals, full: bool = False):
             """Re-apply matte ops + background on the cached matte (no model run)."""
-            from ..processing.postprocess import PostSettings, apply_matte_ops, compose, make_preview
+            from ..processing.postprocess import PostSettings, apply_matte_ops
 
             if not single or not single.get("matte") or not os.path.exists(single["matte"]):
                 return gr.skip(), gr.skip()
@@ -806,16 +830,7 @@ def build_ui(qm) -> gr.Blocks:
             alpha = apply_matte_ops(matte, post, device="cpu", source_alpha=src_alpha if d["keep_source_alpha"] else None)
             if full:
                 return rgb, alpha, post
-            if view_mode == "Mask":
-                out = make_preview(rgb, alpha, "mask")
-            elif view_mode == "Overlay":
-                out = make_preview(rgb, alpha, "overlay")
-            elif view_mode == "Side by side":
-                out = make_preview(rgb, alpha, "side_by_side", cutout=compose(rgb, alpha, post, device="cpu"))
-            else:
-                out = compose(rgb, alpha, post, device="cpu")
-            before = single.get("before") or save_preview(Image.fromarray(rgb), "before")
-            return (before, save_preview(out if isinstance(out, Image.Image) else Image.fromarray(out), "after")), gr.skip()
+            return view_layers(view_mode, rgb, alpha, post, single.get("before")), gr.skip()
 
         pv_inputs = [st_single, view, bg_quick] + [S[f] for f in PREVIEW_FIELDS]
         def bg_controls(q):
