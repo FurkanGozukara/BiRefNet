@@ -237,6 +237,13 @@ def retarget(source_names, rest_positions, rest_rotations, positions, rotations,
     align = Rotation.from_rotvec([0.,0.,angle]).as_matrix() @ SOURCE_TO_UNREAL
     src_rest = _apply(align,rest_positions)*100.
     src_p = _apply(align,positions)*100.
+    # Heights are mapped relative to the source rest pose, so its feet must stand where the take's feet stand.
+    # GEM-X rests on its floor (toes 2 cm up, as in the take); FlowHMR's rest pose is centred on the hips (feet
+    # at -1 m), which lifted the mannequin's pelvis and foot goals by about 1 m. The rest pose moves up or down
+    # so its lowest foot joint matches the take's contact height (5th percentile of the lowest foot joint).
+    feet = [j for src,_ in legs for j in src[2:]]
+    contact = float(np.percentile(src_p[:,feet,2].min(1),5))
+    src_rest[:,2] += contact-float(src_rest[feet,2].min())
     deltas = align @ rotations @ _transpose(rest_rotations) @ align.T
     rest_tips = None
     if source_tip_local is not None:

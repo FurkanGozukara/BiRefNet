@@ -1,4 +1,5 @@
 """Fast CPU tests of rmbg_app.mocap exports, smoothing and preview on a small procedural SOMA Native77 motion."""
+import copy
 import json
 import struct
 
@@ -213,6 +214,40 @@ def test_ue5_bones_only(tmp_path, target):
     for name in ("pelvis", "thigh_l", "hand_r", "ball_l", "root", "AnimationCurve"):
         assert name.encode() in data
 
+
+def _ue5_world(rig, local_p, local_r):
+    T, J = local_p.shape[:2]
+    wp, wr = np.zeros((T, J, 3)), np.zeros((T, J, 3, 3))
+    for j, p in enumerate(rig.parents):
+        if p < 0:
+            wp[:, j], wr[:, j] = local_p[:, j], local_r[:, j]
+        else:
+            wp[:, j] = wp[:, p] + np.einsum("tij,tj->ti", wr[:, p], local_p[:, j])
+            wr[:, j] = wr[:, p] @ local_r[:, j]
+    return wp
+
+
+@pytest.mark.parametrize("target", ["manny", "quinn"])
+def test_ue5_feet_stand_on_the_floor_whatever_the_rest_pose_height(target):
+    """V1.0: FlowHMR's rest pose is centred on the hips (feet 1 m below it), GEM-X's stands on its floor. Heights
+    were mapped from the rest pose, so the FlowHMR mannequin floated about 1 m (Blender: lowest foot +1.07 m) while
+    its plain FBX / BVH stood on the floor. The same take with the rest pose 1 m lower must retarget the same."""
+    pytest.importorskip("scipy")
+    from rmbg_app.mocap.ue5 import retarget_result
+    r = make_result(24)
+    world = np.asarray(r.world, np.float64)
+    feet = [list(r.rig.names).index(n) for n in ("LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase")]
+    world[:, :, 1, 3] -= world[:, feet, 1, 3].min()  # the take's lowest foot joint touches y = 0
+    r.world = world.astype(np.float32)
+    hip_centred = copy.deepcopy(r)
+    hip_centred.rig.rest = np.asarray(r.rig.rest).copy()
+    hip_centred.rig.rest[:, 1, 3] -= hip_centred.rig.rest[0, 1, 3]  # rest Hips at y = 0, feet about 1 m below
+    rig, p0, r0 = retarget_result(r, target)
+    _, p1, r1 = retarget_result(hip_centred, target)
+    assert np.allclose(p0, p1, atol=1e-3) and np.allclose(r0, r1, atol=1e-6)
+    names = list(rig.names)
+    balls = _ue5_world(rig, p1, r1)[:, [names.index("ball_l"), names.index("ball_r")], 2].min(1)
+    assert abs(float(np.percentile(balls, 5))) < 6.0  # centimetres: on the floor, not 100 cm up
 
 def _fbx_nodes(data: bytes):
     """Top-level (name, first property raw bytes) records and the GlobalSettings P rows of a 7400 binary FBX."""
