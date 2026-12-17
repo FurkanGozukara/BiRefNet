@@ -131,6 +131,30 @@ def resolve_device(device: Any = None, npix: int = 0) -> str:
     return dev
 
 
+COMPOSE_BYTES_PER_PIXEL = 110  # measured GPU peak of compose with edge refine, shadow and a square canvas: 94 B/px
+
+
+def gpu_has_room(device: str, npix: int) -> bool:
+    """True when the GPU has the memory to finish a picture of ``npix`` pixels: free memory plus what this process
+    holds unused in its cache. A 6000 x 4000 photo needs about 2.3 GB; on an 8 GB card beside a loaded model, or a
+    GPU shared with another job, a bigger one is finished on the CPU instead of running out of memory."""
+    try:
+        free, _total = torch.cuda.mem_get_info(torch.device(device))
+        cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    except Exception:
+        return True
+    return COMPOSE_BYTES_PER_PIXEL * float(npix) <= 0.9 * float(free + cached)
+
+
+def _cuda_oom(exc: BaseException) -> bool:
+    """A CUDA out-of-memory error (torch.OutOfMemoryError, or a RuntimeError saying so)."""
+    if torch is None:
+        return False
+    oom = getattr(torch, "OutOfMemoryError", None) or getattr(torch.cuda, "OutOfMemoryError", None)
+    return (oom is not None and isinstance(exc, oom)) or (isinstance(exc, RuntimeError)
+                                                           and "CUDA out of memory" in str(exc))
+
+
 def _is_tensor(x) -> bool:
     return torch is not None and isinstance(x, torch.Tensor)
 
@@ -427,19 +451,25 @@ class _TorchOps:
         return self._back(t, nd)
 
     def box(self, x, k: int):
-        """cv2.blur equivalent via summed-area tables (padding as upstream ``mean_blur``)."""
+        """cv2.blur equivalent via summed-area tables (padding as upstream ``mean_blur``).
+
+        One channel at a time: the float64 tables of a 6000 x 4000 RGB photo at once took about 1 GB each, and the
+        edge refine of the E-commerce preset peaked at 4.1 GB (6.8 GB for 6300 x 6300) on top of the model."""
         t, nd = self._nchw(x)
         if k % 2 == 0:
             pl, pr = k // 2 - 1, k // 2
         else:
             pl = pr = k // 2
-        # float64 sums: fp32 differencing noise would be amplified where alpha ~ 0 (1e-5 denominators)
-        t = F.pad(t, (pl, pr, pl, pr), mode="replicate").double()
-        c = F.pad(t.cumsum(2), (0, 0, 1, 0))
-        t = c[:, :, k:, :] - c[:, :, :-k, :]
-        c = F.pad(t.cumsum(3), (1, 0, 0, 0))
-        t = ((c[..., k:] - c[..., :-k]) * (1.0 / (k * k))).float()
-        return self._back(t, nd)
+        out = torch.empty(t.shape, dtype=torch.float32, device=t.device)
+        for ch in range(t.shape[1]):
+            # float64 sums: fp32 differencing noise would be amplified where alpha ~ 0 (1e-5 denominators)
+            u = F.pad(t[:, ch:ch + 1], (pl, pr, pl, pr), mode="replicate").double()
+            u = F.pad(u.cumsum(2), (0, 0, 1, 0))
+            u = u[:, :, k:, :] - u[:, :, :-k, :]
+            u = F.pad(u.cumsum(3), (1, 0, 0, 0))
+            out[:, ch:ch + 1] = (u[..., k:] - u[..., :-k]) * (1.0 / (k * k))
+            del u
+        return self._back(out, nd)
 
     def _morph(self, x, r, dilate: bool):
         t, nd = self._nchw(x)
@@ -780,14 +810,36 @@ def _fb_blur_fusion(ops, image, fg, bg, alpha3, r):
     return ops.clip(out, 0.0, 1.0), blurred_b
 
 
-def _refine(ops, image, alpha, radius: int):
-    """Two-pass blur-fusion estimator (radius r then 6) on float [0,1] HWC image and HW alpha."""
+REFINE_ROWS = 1024  # GPU edge refine works in strips of this many rows (plus a halo) on tall pictures
+
+
+def _refine(ops, image, alpha, radius: int, rows: int | None = None):
+    """Two-pass blur-fusion estimator (radius r then 6) on float [0,1] HWC image and HW alpha.
+
+    On the GPU a tall picture goes in horizontal strips with a halo of r + 8 rows (the two passes reach at most
+    r / 2 + 4 rows), so the result is the same and the memory follows the strip, not the photo: 6000 x 4000 needed
+    4.1 GB at once."""
     r = max(1, int(radius))
+    step = int(rows or REFINE_ROWS)
+    h = int(image.shape[0])
+    halo = r + 8
+    if type(ops) is _TorchOps and h > step + 2 * halo:
+        out = torch.empty_like(image)
+        for y0 in range(0, h, step):
+            y1 = min(h, y0 + step)
+            a0, a1 = max(0, y0 - halo), min(h, y1 + halo)
+            out[y0:y1] = _refine_whole(ops, image[a0:a1], alpha[a0:a1], r)[y0 - a0:y1 - a0]
+        return out
+    return _refine_whole(ops, image, alpha, r)
+
+
+def _refine_whole(ops, image, alpha, r: int):
     alpha3 = alpha[..., None]
     if ops is _NP_OPS:
         alpha3 = np.ascontiguousarray(np.repeat(alpha3, 3, axis=2))  # cv2.blur wants matching channels
-    else:
-        alpha3 = alpha3.expand(-1, -1, 3)
+    elif type(ops) is not _TorchOps:
+        alpha3 = alpha3.expand(-1, -1, 3)  # the hybrid CPU ops blur with OpenCV too
+    # on the GPU alpha stays one channel (broadcast): its blurs were three identical channels
     fg, blur_b = _fb_blur_fusion(ops, image, image, image, alpha3, r)
     return _fb_blur_fusion(ops, image, fg, blur_b, alpha3, 6)[0]
 
@@ -994,7 +1046,27 @@ def compose(rgb: Any, alpha: Any, settings: PostSettings | None = None, device: 
     ``alpha`` should already be the final matte (see apply_matte_ops). ``foreground`` skips the
     decontamination step when the caller already has the refined colours."""
     s = settings or PostSettings()
-    out_rgb, out_a = _compose_arrays(rgb, alpha, s, device, foreground)
+    if _is_tensor(rgb):
+        hw = tuple(rgb.shape[-2:]) if rgb.shape[0] in (3, 4) and rgb.shape[-1] not in (3, 4) else tuple(rgb.shape[:2])
+    else:
+        rgb = as_rgb_uint8(rgb)
+        hw = rgb.shape[:2]
+    dev = resolve_device(device, hw[0] * hw[1])
+    if dev.startswith("cuda") and not gpu_has_room(dev, hw[0] * hw[1]):
+        log.info("Not enough free GPU memory to finish a %dx%d picture there; using the CPU", hw[1], hw[0])
+        dev = "cpu"
+        rgb, alpha, foreground = [x.detach().cpu() if _is_tensor(x) else x for x in (rgb, alpha, foreground)]
+    try:
+        out_rgb, out_a = _compose_arrays(rgb, alpha, s, dev, foreground)
+    except Exception as exc:
+        if not _cuda_oom(exc):
+            raise
+        # another job on the same GPU, or a very large photo on a small card: finish this picture on the CPU
+        # (same result, slower) instead of stopping the whole batch
+        log.warning("GPU out of memory while finishing a picture; finishing it on the CPU")
+        torch.cuda.empty_cache()
+        cpu = [x.detach().cpu() if _is_tensor(x) else x for x in (rgb, alpha, foreground)]
+        out_rgb, out_a = _compose_arrays(cpu[0], cpu[1], s, "cpu", cpu[2])
     if out_a is None:
         return Image.fromarray(out_rgb, "RGB")
     return Image.fromarray(np.dstack([out_rgb, out_a]), "RGBA")

@@ -29,6 +29,8 @@ Windows and Linux (RunPod, SimplePod, Massed Compute).
 
 - Many files or whole folder trees, with the folder structure mirrored in the output and already processed files
   skipped.
+- Very large photos (6000 px and up) no longer run the GPU out of memory in the edge refine step: it needs about
+  half the memory, and a picture that still does not fit is finished on the CPU instead of stopping the batch.
 
 **🎬 Video**
 

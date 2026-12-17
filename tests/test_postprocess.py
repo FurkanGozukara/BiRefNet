@@ -495,3 +495,85 @@ def test_side_by_side_shows_an_opaque_background():
     assert (right == 255).all()  # the composed white picture, no checker squares
     checker = np.asarray(pp.make_preview(rgb, alpha, "side_by_side", max_side=None))
     assert len({tuple(px) for px in checker[0, -60:]}) > 1  # transparent still shows the checkerboard
+
+
+# ------------------------------------------------------------------ GPU memory of the picture finishing step
+# V1.0: a batch of 6000 px product photos (E-commerce preset: edge refine 90, shadow, crop, square) stopped with
+# CUDA out of memory in the edge refine while another job shared the GPU. The refine alone peaked at 4.1 GB for
+# 6000 x 4000 (6.8 GB for 6300 x 6300). It now goes one channel and one strip at a time (same result) and the
+# picture is finished on the CPU when the GPU has no room.
+def _photo(h, w, seed=0):
+    g = np.random.default_rng(seed)
+    img = (g.random((h, w, 3)) * 0.6 + 0.2).astype(np.float32)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    a = np.clip(1.5 - np.hypot((xx - w / 2) / (0.3 * w), (yy - h / 2) / (0.35 * h)), 0, 1).astype(np.float32)
+    return img, a
+
+
+def test_refine_in_strips_matches_the_whole_picture():
+    torch = pytest.importorskip("torch")
+    ops = pp._TorchOps("cpu")
+    img, a = _photo(300, 180)
+    ti, ta = torch.from_numpy(img), torch.from_numpy(a)
+    whole = pp._refine_whole(ops, ti, ta, 20)
+    strips = pp._refine(ops, ti, ta, 20, rows=40)
+    assert strips.shape == whole.shape and torch.allclose(strips, whole, atol=2e-5)
+    # one channel at a time gives OpenCV's box filter
+    ref = pp._NP_OPS.box(np.ascontiguousarray(img), 21)
+    assert np.allclose(ops.box(ti, 21).numpy(), ref, atol=2e-5)
+
+
+def test_compose_finishes_on_the_cpu_when_the_gpu_runs_out(monkeypatch):
+    torch = pytest.importorskip("torch")
+    img, a = _photo(60, 80)
+    rgb = (img * 255).astype(np.uint8)
+    real, used = pp._compose_arrays, []
+
+    def fake(rgb_, alpha_, s_, dev, fg_=None):
+        used.append(dev)
+        if dev != "cpu":
+            raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 1.02 GiB")
+        return real(rgb_, alpha_, s_, dev, fg_)
+
+    monkeypatch.setattr(pp, "_compose_arrays", fake)
+    monkeypatch.setattr(pp, "resolve_device", lambda d=None, n=0: "cuda")
+    monkeypatch.setattr(pp, "gpu_has_room", lambda d, n: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    s = PostSettings(refine_foreground=True, refine_radius=10, background="color", bg_color="#FFFFFF")
+    out = pp.compose(rgb, a, s, device="auto")
+    assert used == ["cuda", "cpu"] and out.size == (80, 60)
+    # no room on the GPU: straight to the CPU, no failed attempt
+    used.clear()
+    monkeypatch.setattr(pp, "gpu_has_room", lambda d, n: False)
+    pp.compose(rgb, a, s, device="auto")
+    assert used == ["cpu"]
+    monkeypatch.setattr(pp, "_compose_arrays", lambda *a_, **k: (_ for _ in ()).throw(ValueError("other")))
+    monkeypatch.setattr(pp, "gpu_has_room", lambda d, n: True)
+    with pytest.raises(ValueError):  # other errors are not hidden
+        pp.compose(rgb, a, s, device="auto")
+
+
+def test_gpu_has_room_counts_free_and_cached_memory(monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d=None: (2 * 2 ** 30, 8 * 2 ** 30))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda d=None: 1 * 2 ** 30)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda d=None: 0)
+    assert pp.gpu_has_room("cuda", 6000 * 4000)          # 2.5 GB needed, 3 GB there
+    assert not pp.gpu_has_room("cuda", 6300 * 6300)      # 4.4 GB needed
+
+
+def test_edge_refine_peak_vram_on_a_6000_px_photo():
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("needs CUDA")
+    img, a = _photo(4000, 6000)
+    rgb = (img * 255).astype(np.uint8)
+    s = PostSettings(refine_foreground=True, refine_radius=90, background="color", bg_color="#FFFFFF",
+                     shadow=True, shadow_opacity=0.25, crop_to_subject=True, crop_padding_pct=8.0, square_canvas=True)
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    pp.compose(rgb, a, s, device="cuda")
+    torch.cuda.synchronize()
+    peak = (torch.cuda.max_memory_allocated() - base) / 2 ** 30
+    assert peak < 2.6, f"{peak:.2f} GB"  # V1.0: 4.1 GB
