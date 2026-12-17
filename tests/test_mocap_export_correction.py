@@ -287,6 +287,54 @@ def test_correct_options_run_and_stay_rigid():
         correct(result, pelvis_offset=.5)
 
 
+def _uv(camera, points):
+    """Pixels of world points (T, N, 3) through a MotionResult camera (per-frame or static world_to_cam)."""
+    K = np.asarray(camera['K'], np.float64)
+    w2c = np.asarray(camera['world_to_cam'], np.float64)
+    w2c = np.broadcast_to(w2c, (len(points), 4, 4)) if w2c.ndim == 2 else w2c
+    cam = np.einsum('tij,tnj->tni', w2c[:, :3, :3], points) + w2c[:, None, :3, 3]
+    return cam[..., :2] / cam[..., 2:3] * [K[0, 0], K[1, 1]] + [K[0, 2], K[1, 2]]
+
+
+@pytest.mark.parametrize('per_frame', [True, False])
+def test_correct_keeps_the_overlay_on_the_person(per_frame):
+    """Foot lock regrounds a world that rises off the floor (GEM-X drift); the overlay camera must move with the
+    root, or the corrected body is drawn below the person (V1.0: up to 100 px of 960 on the home-workout clip)."""
+    pytest.importorskip('scipy')
+    from rmbg_app.mocap.correction import correct
+    result = make_result(frames=90, skin=True)
+    rise = np.linspace(0., .3, result.frames)  # the reconstructed world drifts up 0.3 m over the clip
+    result.world[:, :, 1, 3] += rise[:, None].astype(np.float32)
+    result.vertices[..., 1] += rise[:, None].astype(np.float32)
+    base = np.eye(4)
+    base[:3, :3] = np.diag([1., -1., 1.])  # OpenCV: y down, looking along +Z from z = -3, 1 m up
+    base[:3, 3] = -base[:3, :3] @ np.array([0., 1., -3.])
+    if per_frame:  # GEM-X fits a camera per frame that follows the drifting world
+        w2c = np.repeat(base[None], result.frames, 0)
+        w2c[:, :3, 3] -= np.einsum('ij,tj->ti', base[:3, :3], np.c_[np.zeros_like(rise), rise, np.zeros_like(rise)])
+    else:
+        w2c = base
+    K = np.array([[800., 0, 480], [0, 800, 270], [0, 0, 1]])
+    result.camera = {'mode': 'static', 'K': K.astype(np.float32), 'world_to_cam': w2c.astype(np.float32),
+                     'width': 960, 'height': 540}
+    before = copy.deepcopy(result.camera)
+    out = correct(result)
+    assert out.meta['correction']['max_root_y_offset_m'] > .1  # the solver really moved the body down
+    for k, v in before.items():  # the input camera is untouched
+        assert np.array_equal(np.asarray(result.camera[k]), np.asarray(v))
+    upper = [BODY.index(n) for n in ('Hips', 'Spine1', 'Spine2', 'Chest', 'Neck1', 'Head', 'LeftArm', 'RightArm')]
+    want = _uv(result.camera, result.joints[:, upper].astype(np.float64))
+    got = _uv(out.camera, out.joints[:, upper].astype(np.float64))
+    assert np.abs(got - want).max() < .05  # pixels: the upper body stays on the person
+    stale = _uv(result.camera, out.joints[:, upper].astype(np.float64))
+    assert np.abs(stale - want).max() > 20  # the old camera put the corrected body far off
+    assert np.asarray(out.camera['world_to_cam']).shape == (result.frames, 4, 4)
+    # Foot lock off moves nothing, so the engine's camera stays as it was
+    same = correct(result, foot=False)
+    assert np.abs(np.asarray(same.camera['world_to_cam'], np.float64)
+                  - np.asarray(result.camera['world_to_cam'], np.float64)).max() < 1e-4
+
+
 def test_correct_splits_runs_at_frame_gaps():
     pytest.importorskip('scipy')
     from rmbg_app.mocap.correction import correct

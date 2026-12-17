@@ -66,6 +66,11 @@ Windows and Linux (RunPod, SimplePod, Massed Compute).
 - Exports: FBX with a SOMA bind, T or A rest pose, BVH, **Unreal Engine 5 Manny / Quinn FBX** (already retargeted to
   the stock mannequin), animated GLB shown in a 3D viewer, **face expressions** (ARKit 52 blendshapes as Live Link
   Face CSV, one per person), a preview video and the motion data.
+- With Foot lock on, the preview video's body overlay stays on each person (it could sink below them or drift off
+  them in longer clips and in two-person clips).
+- The 3D viewer's Undo button turns the view back to where it started.
+- FBX and Unreal Engine 5 FBX files open in Unreal Engine 5.9 and other FBX SDK apps (they were called corrupted)
+  and carry the standard 24, 25, 30, 50 or 60 fps frame rate.
 
 **⚖ Compare, 📋 Queue, 📦 Models, ⚙ Settings & Presets**
 

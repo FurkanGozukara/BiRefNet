@@ -214,6 +214,79 @@ def test_ue5_bones_only(tmp_path, target):
         assert name.encode() in data
 
 
+def _fbx_nodes(data: bytes):
+    """Top-level (name, first property raw bytes) records and the GlobalSettings P rows of a 7400 binary FBX."""
+    def parse(pos):
+        end, count, size, length = struct.unpack_from("<IIIB", data, pos)
+        if end == 0:
+            return None, pos + 13
+        name = data[pos + 13:pos + 13 + length].decode()
+        props = data[pos + 13 + length:pos + 13 + length + size]
+        p, kids = pos + 13 + length + size, []
+        while p < end:
+            kid, p = parse(p)
+            if kid is None:
+                break
+            kids.append(kid)
+        return (name, props, kids), end
+
+    top, pos = [], 27
+    while True:
+        item, pos = parse(pos)
+        if item is None:
+            return top
+        top.append(item)
+
+
+def _fbx_string(raw: bytes) -> str:
+    assert raw[:1] == b"S"
+    return raw[5:5 + struct.unpack_from("<I", raw, 1)[0]].decode()
+
+
+def _global_settings(top) -> dict:
+    """{property name: raw value bytes} of GlobalSettings > Properties70."""
+    gs = next(t for t in top if t[0] == "GlobalSettings")
+    rows = next(k for k in gs[2] if k[0] == "Properties70")[2]
+    out = {}
+    for _name, raw, _kids in rows:
+        fields, p = [], 0
+        for _ in range(4):  # name, type, subtype, flags
+            n = struct.unpack_from("<I", raw, p + 1)[0]
+            fields.append(raw[p + 5:p + 5 + n].decode())
+            p += 5 + n
+        out[fields[0]] = raw[p:]
+    return out
+
+
+@pytest.mark.parametrize("fps,mode", [(24., 11), (25., 10), (30., 6), (50., 4), (60., 3), (29.97, 14)])
+@pytest.mark.parametrize("kind", ["fbx", "ue5"])
+def test_fbx_file_id_and_time_mode(tmp_path, fps, mode, kind):
+    """V1.0: Unreal Engine 5.9 (FBX SDK) called the files corrupted (footer id without the FileId / CreationTime
+    records) and Interchange refused 30 fps stored as custom TimeMode 14."""
+    pytest.importorskip("scipy")
+    from rmbg_app.mocap import fbx_writer
+    from rmbg_app.mocap.export import export_fbx
+    from rmbg_app.mocap.ue5 import export_ue5
+    r = make_result(6, fps=fps)
+    (path,) = (export_fbx([r], tmp_path / "m.fbx") if kind == "fbx" else
+               export_ue5([r], tmp_path / "m_ue5_manny.fbx", target="manny"))
+    data = path.read_bytes()
+    top = _fbx_nodes(data)
+    names = [t[0] for t in top]
+    assert names[:4] == ["FBXHeaderExtension", "FileId", "CreationTime", "Creator"]
+    file_id = top[1][1]
+    assert file_id[:1] == b"R" and struct.unpack_from("<I", file_id, 1)[0] == 16
+    assert file_id[5:21] == fbx_writer.FILE_ID == bytes.fromhex("28b32aebb624ccc2bfc8b02aa92bfcf1")
+    assert _fbx_string(top[2][1]) == "1970-01-01 10:00:00:000"
+    assert _fbx_string(top[3][1]) == "SECourses Cutout Studio"
+    # Blender's footer id, which the FBX SDK checks against FileId / CreationTime
+    assert bytes.fromhex("fabcab09d0c8d466b176fb831cf7267e") in data[-200:]
+    settings = _global_settings(top)
+    assert settings["TimeMode"][:1] == b"I" and struct.unpack_from("<i", settings["TimeMode"], 1)[0] == mode
+    assert abs(struct.unpack_from("<d", settings["CustomFrameRate"], 1)[0] - fps) < 1e-9
+    assert fbx_writer.time_mode(fps) == mode
+
+
 def test_ue5_mesh_needs_assets(tmp_path):
     pytest.importorskip("scipy")
     from rmbg_app.mocap.ue5 import export_ue5

@@ -31,6 +31,21 @@ OUT_CHOICES = [("FBX · Blender / Maya / Unity", "fbx"), ("BVH", "bvh"), ("Unrea
 STRENGTH_CHOICES = [("Weak", "weak"), ("Normal", "normal"), ("Strong", "strong")]
 PREVIEW_CHOICES = [("Overlay | 3D side view", "side_by_side"), ("Overlay only", "overlay")]
 PREVIEW_SECONDS = 3.0
+DEFAULT_VIEW = (None, 75, 4.0)
+# The 3D viewer's Undo button (camera reset): Gradio keeps it disabled on an output Model3D (it only arms it after an
+# upload), and its reset would go to Babylon's default framing, not to the run's start view. Arm it, take its click
+# and let the server set the start view again (refresh_run's camera_position).
+VIEW_RESET_JS = r"""
+const SEL = '#rm-mc-3d button[aria-label="Undo"]';
+const arm = () => { const b = document.querySelector(SEL); if (b && b.disabled) { b.disabled = false; b.removeAttribute('disabled'); } };
+new MutationObserver(arm).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+window.addEventListener('click', (e) => {
+  if (!(e.target instanceof Element) || !e.target.closest(SEL)) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  trigger('click');
+}, true);
+arm();
+"""
 MIN_SECONDS = 1.0  # the engine needs a few frames of motion
 
 
@@ -108,7 +123,10 @@ def build(S: dict, s0, step) -> SimpleNamespace:
                 step("5", "Result", "drag to orbit · scroll to zoom")
                 c.model3d = gr.Model3D(label="Animated skeleton", height=420, interactive=False,
                                        clear_color=(0.06, 0.07, 0.1, 1.0), zoom_speed=0.5, pan_speed=0.5,
-                                       camera_position=(None, 75, 4.0))
+                                       camera_position=DEFAULT_VIEW, elem_id="rm-mc-3d")
+                # not shown: the viewer's own Undo button sends its clicks here (see VIEW_RESET_JS)
+                c.view_reset = gr.HTML("", js_on_load=VIEW_RESET_JS, apply_default_css=False, padding=False,
+                                       elem_id="rm-mc-view-reset", elem_classes="rm-hide")
                 c.out_vid = gr.Video(label="Preview", interactive=False, height=320, autoplay=True, loop=True)
                 c.files = gr.File(label="All outputs", file_count="multiple", interactive=False)
                 c.result = gr.HTML(info_html("Upload a clip, say who to capture and press <b>Capture Motion</b>. "
@@ -164,6 +182,21 @@ def wire(c: SimpleNamespace, S: dict, qm, collect, COMP: list, st_run, vinfo):
     c.try3.click(lambda *a: submit(True, True, *a), inputs=RUN_IN, outputs=OUT, **hidden)
     c.add.click(lambda *a: submit(False, False, *a), inputs=RUN_IN, outputs=OUT, **hidden)
 
+    def reset_view(jid):
+        """The viewer's Undo: back to where the last run's view started."""
+        j = qm.get(jid) if jid else None
+        return gr.update(camera_position=start_view((j or {}).get("summary")))
+
+    c.view_reset.click(reset_view, inputs=[st_run], outputs=[c.model3d], queue=False, **hidden)
+
+
+def start_view(summary) -> tuple:
+    """camera_position of a finished run's 3D view: where the video camera stood, at a distance that fits every
+    person's whole motion. Numbers only: a numpy float reaches the browser as a string and the viewer then shows
+    nothing."""
+    view = (summary or {}).get("view") or DEFAULT_VIEW
+    return tuple(None if x is None else float(x) for x in view)
+
 
 # ------------------------------------------------------------------------------------------------ refresh
 def refresh_run(j: dict):
@@ -193,8 +226,5 @@ def refresh_run(j: dict):
         info = f'<div class="rm-result-meta"><b>{len(items)}</b> done · {j.get("msg", "")}</div>'
     model = gr.skip()
     if glb:
-        # start where the video camera stood, from a distance that fits every person's whole motion
-        view = summ.get("view") or [None, 75, 4.0]
-        # numbers only: a numpy float reaches the browser as a string and the viewer then shows nothing
-        model = gr.update(value=glb, camera_position=tuple(None if x is None else float(x) for x in view))
+        model = gr.update(value=glb, camera_position=start_view(summ))
     return (model, vid if vid else gr.skip(), paths[-200:] or gr.skip(), info)

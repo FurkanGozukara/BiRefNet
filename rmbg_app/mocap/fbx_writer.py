@@ -40,6 +40,8 @@ def _property(value):
     if isinstance(value, str):
         raw = value.encode('utf-8')
         return b'S' + struct.pack('<I', len(raw)) + raw
+    if isinstance(value, bytes):
+        return b'R' + struct.pack('<I', len(value)) + value
     if isinstance(value, (bool, np.bool_)):
         return b'C' + struct.pack('<?', value)
     if isinstance(value, np.int32):
@@ -202,16 +204,38 @@ def _definitions(objects, curve_nodes):
                                           *types])
 
 
+# The FBX SDK (Unreal Engine, Maya, Unity) checks the footer id against the top-level FileId / CreationTime records
+# ("File is corrupted" without them); these are the fixed pair Blender's exporter writes with this same footer.
+FILE_ID = bytes.fromhex('28b32aebb624ccc2bfc8b02aa92bfcf1')
+CREATION_TIME = '1970-01-01 10:00:00:000'
+CREATOR = 'SECourses Cutout Studio'
+# FBX GlobalSettings TimeMode of the standard rates (14 = custom, read with CustomFrameRate); Unreal's Interchange
+# importer refuses a custom 30 fps take ("not compatible with import frame-rate").
+TIME_MODES = {120.: 1, 100.: 2, 60.: 3, 50.: 4, 48.: 5, 30.: 6, 25.: 10, 24.: 11}
+TIME_MODE_CUSTOM = 14
+
+
+def time_mode(fps) -> int:
+    """GlobalSettings TimeMode of an export frame rate: the standard enum, else custom (14)."""
+    for rate, mode in TIME_MODES.items():
+        if abs(float(fps) - rate) < 1e-6:
+            return mode
+    return TIME_MODE_CUSTOM
+
+
 def _header(out, fps, stop, up_axis=1, front_axis=2, front_sign=1, coord_sign=1, unit=100.):
     out.write(b'Kaydara FBX Binary  \0\x1a\0' + struct.pack('<I', 7400))
     _element(out, node('FBXHeaderExtension', children=[node('FBXHeaderVersion', np.int32(1003)),
                                                         node('FBXVersion', np.int32(7400)),
-                                                        node('Creator', 'SECourses Cutout Studio')]))
+                                                        node('Creator', CREATOR)]))
+    _element(out, node('FileId', FILE_ID))
+    _element(out, node('CreationTime', CREATION_TIME))
+    _element(out, node('Creator', CREATOR))
     settings = properties(*(prop(k, 'int', v) for k, v in [
         ('UpAxis', up_axis), ('UpAxisSign', 1), ('FrontAxis', front_axis), ('FrontAxisSign', front_sign),
         ('CoordAxis', 0), ('CoordAxisSign', coord_sign)]),
         prop('UnitScaleFactor', 'double', float(unit)), prop('OriginalUnitScaleFactor', 'double', float(unit)),
-        prop('TimeMode', 'enum', 14), prop('CustomFrameRate', 'double', float(fps)),
+        prop('TimeMode', 'enum', time_mode(fps)), prop('CustomFrameRate', 'double', float(fps)),
         prop('TimeSpanStart', 'KTime', 0), prop('TimeSpanStop', 'KTime', stop))
     _element(out, node('GlobalSettings', children=[node('Version', np.int32(1000)), settings]))
     _element(out, node('Documents', children=[node('Count', np.int32(1)), node('Document', 800, 'Scene', 'Scene', children=[

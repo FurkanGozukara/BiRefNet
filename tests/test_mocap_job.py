@@ -80,6 +80,32 @@ def test_refresh_run_picks_glb_and_preview(tmp_path):
     assert "boom" in info
 
 
+def test_viewer_undo_resets_to_the_start_view():
+    """V1.0: the 3D viewer's Undo button was disabled (Gradio arms it only after an upload) and would have reset to
+    Babylon's default framing. The tab arms it and its click asks the server for the run's start view."""
+    import gradio as gr
+
+    from rmbg_app.settings import AppSettings
+    from rmbg_app.ui import mocap
+
+    class Queue:
+        def get(self, jid):
+            return {"summary": {"view": [np.float64(-102.7), np.float32(62.5), 3.44]}} if jid == "j1" else None
+
+    S = {}
+    with gr.Blocks() as demo:
+        st = gr.State()
+        c = mocap.build(S, AppSettings(), lambda *a: None)
+        mocap.wire(c, S, Queue(), lambda vals: AppSettings(), list(S.values()), st, lambda v: {})
+    assert c.model3d.elem_id == "rm-mc-3d" and '#rm-mc-3d button[aria-label="Undo"]' in mocap.VIEW_RESET_JS
+    assert "trigger('click')" in mocap.VIEW_RESET_JS and "rm-hide" in c.view_reset.elem_classes
+    dep = next(f for f in demo.fns.values() if any(t[0] == c.view_reset._id and t[1] == "click" for t in f.targets))
+    assert [b._id for b in dep.inputs] == [st._id] and [b._id for b in dep.outputs] == [c.model3d._id]
+    cam = dep.fn("j1")["camera_position"]
+    assert cam == (-102.7, 62.5, 3.44) and all(type(x) is float for x in cam)
+    assert dep.fn(None)["camera_position"] == mocap.DEFAULT_VIEW == (None, 75, 4.0)
+
+
 def _result(T=6, x0=0.0, z0=0.0, w2c=None):
     from rmbg_app.mocap.result import MotionResult, SomaRig
 

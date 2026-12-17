@@ -191,6 +191,31 @@ def stance_slide(before, after, stances, fps) -> dict:
     return out
 
 
+def follow_root(camera: dict, shift) -> dict:
+    """The camera of a corrected motion: world_to_cam[t] moved with the root shift (T, 3) the solver applied.
+
+    Foot lock grounds the soles and moves the pelvis (and with it the whole body) in world space; GEM-X's per-frame
+    camera was fitted to the uncorrected Hips (world_to_cam[t] = Hips_cam[t] @ inv(Hips_world[t])), so with the old
+    camera the corrected body is drawn where the solver moved it, not on the person: a GEM-X world that slowly rises
+    off the floor (0.5 m over a 15 s home workout) put the foot-locked overlay up to 150 px of 960 below the man.
+    Shifting each frame's camera by the same amount keeps the contract uv ~ K @ world_to_cam[t] @ X: the Hips project
+    where the engine saw them and the corrected legs hang from there. A static (4, 4) camera becomes per-frame."""
+    camera = copy.deepcopy(camera)
+    w2c = camera.get("world_to_cam") if isinstance(camera, dict) else None
+    shift = np.asarray(shift, np.float64).reshape(-1, 3)
+    if w2c is None or not np.any(shift):
+        return camera
+    w2c = np.asarray(w2c, np.float64)
+    if w2c.ndim == 2:
+        w2c = np.broadcast_to(w2c, (len(shift), 4, 4))
+    elif len(w2c) != len(shift):
+        return camera  # not one camera per motion frame: leave it as the engine gave it
+    w2c = w2c.copy()
+    w2c[:, :3, 3] -= np.einsum("tij,tj->ti", w2c[:, :3, :3], shift)
+    camera["world_to_cam"] = w2c.astype(np.float32)
+    return camera
+
+
 def _plain(value):
     """JSON-safe copy of a solver report (numpy scalars and arrays, tuples)."""
     if isinstance(value, dict):
@@ -292,7 +317,8 @@ def correct(result: MotionResult, *, foot: bool = True, hand: bool = False, flat
     out.world = world.astype(np.float32)
     out.frame_index = None if result.frame_index is None else np.array(result.frame_index, copy=True)
     out.params = {}  # native parameters no longer describe the motion
-    out.camera = copy.deepcopy(result.camera)
+    # the overlay camera moves with the root, so the corrected body still sits on the person in the video
+    out.camera = follow_root(result.camera, world[:, 0, :3, 3] - np.asarray(result.world, np.float64)[:, 0, :3, 3])
     out.person = copy.deepcopy(result.person)
     report_progress("Motion Correction: re-skinning the surface", .93)
     out.vertices = reskin(result, out.world)
