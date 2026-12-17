@@ -70,6 +70,39 @@ def test_builtin_presets_load():
     assert (by["14"].sam_effect, by["15"].sam_effect, by["16"].sam_effect) == ("pixelate", "highlight", "cutout")
 
 
+def test_video_outputs_problem(tmp_path):
+    from rmbg_app.settings import BG_PICTURE_NEEDED, CK_BG_PICTURE_NEEDED, picture_missing, video_outputs_problem
+
+    pic = tmp_path / "bg.png"
+    pic.write_bytes(b"x")
+    on_bg = ["webm_alpha", "cutout_mp4_on_bg_image"]
+    assert video_outputs_problem(on_bg, "") == BG_PICTURE_NEEDED
+    assert video_outputs_problem(on_bg, None) == BG_PICTURE_NEEDED
+    assert video_outputs_problem(on_bg, "  ") == BG_PICTURE_NEEDED
+    assert video_outputs_problem(on_bg, str(tmp_path / "gone.png")) == BG_PICTURE_NEEDED  # stale temp path
+    assert video_outputs_problem(on_bg, str(pic)) is None
+    assert video_outputs_problem(on_bg, "https://example.com/bg.jpg") is None
+    assert video_outputs_problem(["webm_alpha", "greenscreen_mp4"], "") is None  # no picture needed
+    assert video_outputs_problem(None, "") is None
+    assert video_outputs_problem(on_bg, "", CK_BG_PICTURE_NEEDED) == CK_BG_PICTURE_NEEDED
+    assert "Pictures tab" in BG_PICTURE_NEEDED and "untick" in BG_PICTURE_NEEDED
+    assert picture_missing(tmp_path) is True  # a folder is not a picture
+
+
+def test_builtin_presets_never_tick_an_output_without_its_picture():
+    """A preset leaves the background pictures empty (they are not saved in built-in presets), so it must not tick
+    an output that needs one: 'Cutout on background image MP4' would then fail on the next video run."""
+    from rmbg_app.settings import video_outputs_problem
+
+    names = [n for n in presets.list_presets() if n.startswith(presets.BUILTIN_PREFIX)]
+    for n in names:
+        s = presets.load_preset(n)
+        assert video_outputs_problem(s.video_outputs, s.bg_image) is None, n
+        assert video_outputs_problem(s.ck_video_outputs, s.ck_bg_image) is None, n
+    ecom = presets.load_preset(presets.BUILTIN_PREFIX + "02 E-commerce White Background")
+    assert ecom.bg_image == "" and ecom.video_outputs == ["webm_alpha", "greenscreen_mp4"]
+
+
 def test_custom_models_discovered(tmp_path, monkeypatch):
     monkeypatch.setattr(catalog, "custom_dir", lambda: str(tmp_path))
     (tmp_path / "my_finetune.pth").write_bytes(b"x")

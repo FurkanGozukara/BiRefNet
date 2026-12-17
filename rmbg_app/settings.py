@@ -1,6 +1,7 @@
 """Settings schema: one source of truth for the UI controls, presets and job snapshots."""
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List
 
@@ -238,6 +239,32 @@ class AppSettings:
                 except (TypeError, ValueError):
                     pass
         return s
+
+
+BG_PICTURE_OUTPUT = "cutout_mp4_on_bg_image"
+BG_PICTURE_NEEDED = ("Cutout on background image needs a background picture: pick one under Background → Image on "
+                     "the Pictures tab, or untick this output.")
+CK_BG_PICTURE_NEEDED = ("'On the picture below' needs a background picture: add one under Background picture in "
+                        "the Save step, or untick this output.")
+
+
+def picture_missing(path: Any) -> bool:
+    """True when a picture setting holds nothing usable: empty, or a local file that is gone (an http(s) address
+    counts as set; postprocess.load_image fetches it)."""
+    p = str(path or "").strip()
+    if not p:
+        return True
+    if p.lower().startswith(("http://", "https://")):
+        return False
+    return not os.path.isfile(p)
+
+
+def video_outputs_problem(outputs: List[str] | None, bg_image: Any, message: str = BG_PICTURE_NEEDED) -> str | None:
+    """The message for a video job whose ticked outputs need an input it lacks, else None. Checked when the job is
+    queued (UI) and again when it starts (worker), so no job fails after its models load and frames run."""
+    if BG_PICTURE_OUTPUT in (outputs or []) and picture_missing(bg_image):
+        return message
+    return None
 
 
 def migrate_legacy(d: Dict[str, Any]) -> Dict[str, Any]:

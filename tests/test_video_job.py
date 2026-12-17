@@ -229,6 +229,35 @@ def test_cancel_stops(out_dir, src):
     assert not list(Path(out_dir).glob("videos/*_mask.mp4"))
 
 
+@pytest.mark.parametrize("bg", ["", "   ", "gone.png"])
+def test_bg_picture_output_without_picture_fails_before_models(out_dir, src, bg):
+    """A job queued with 'Cutout on background image MP4' ticked and no usable picture (empty after a preset, or a
+    stale temp path) stops at its start with the cause and the fix, before any model loads or file is written."""
+    r = FakeRunner()
+    job = _job(out_dir, src, video_engine="vrmbg3")
+    job["settings"]["video_outputs"] = ["webm_alpha", "cutout_mp4_on_bg_image"]
+    job["settings"]["bg_image"] = str(Path(out_dir) / bg) if bg == "gone.png" else bg
+    with pytest.raises(RuntimeError) as exc:
+        vj.VideoJob(r, job).run()
+    msg = str(exc.value)
+    assert "needs a background picture" in msg and "Pictures tab" in msg and "untick" in msg
+    assert r.loaded == [] and not list(Path(out_dir).glob("videos/*"))
+
+
+def test_bg_picture_output_with_picture_keeps_every_output(out_dir, src):
+    from PIL import Image
+
+    bgp = Path(out_dir) / "bg.png"
+    Image.new("RGB", (W, H), (200, 30, 30)).save(bgp)
+    r = FakeRunner()
+    job = _job(out_dir, src, {"end_s": 0.5}, video_engine="vrmbg3", bg_image=str(bgp))
+    job["settings"]["video_outputs"] = ["mask_mp4", "cutout_mp4_on_bg_image"]
+    res = vj.VideoJob(r, job).run()
+    assert set(res["outputs"]) == {"mask_mp4", "cutout_mp4_on_bg_image"}
+    f = next(vid.iter_frames(res["outputs"]["cutout_mp4_on_bg_image"])).astype(int)
+    assert f[:, W // 2 + 8:, 0].mean() > 150  # the picture shows where the matte (LEFT) is empty
+
+
 def _runner_with_fake_sam(monkeypatch):
     from rmbg_app.worker.runner import Runner
 

@@ -17,7 +17,8 @@ from PIL import Image
 from .. import catalog, presets, vram
 from ..config import OUTPUTS_DIR, TEMP_DIR
 from ..settings import (AppSettings, BACKGROUNDS, OUTPUT_FORMATS, PRECISIONS, RESOLUTION_MODES,
-                        RMBG3_RESIDENCY, VIDEO_ENGINES, VIDEO_OUTPUTS, VIDEO_SUBJECTS, VRAM_PRESETS)
+                        RMBG3_RESIDENCY, VIDEO_ENGINES, VIDEO_OUTPUTS, VIDEO_SUBJECTS, VRAM_PRESETS,
+                        video_outputs_problem)
 from ..processing import encoding as enc
 from . import live
 from . import changelog, keyer, mocap, studio
@@ -1069,6 +1070,9 @@ def build_ui(qm) -> gr.Blocks:
             s = collect(vals, quick)
             if not s.video_outputs:
                 raise gr.Error("Pick at least one output format.")
+            problem = video_outputs_problem(s.video_outputs, s.bg_image)  # the picture is the Pictures tab's
+            if problem:
+                raise gr.Error(problem)
             if s.video_subject == "text" and not s.video_subject_text.strip():
                 raise gr.Error("Type what to keep (Subject step), or choose Everything in front.")
             pick = pick or dict(EMPTY_PICK)

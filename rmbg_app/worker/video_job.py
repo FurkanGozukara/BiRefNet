@@ -26,7 +26,12 @@ import numpy as np
 
 from .. import catalog, vram
 from ..processing.encoding import Encoding
-from ..settings import AppSettings
+from ..settings import AppSettings, video_outputs_problem
+
+# the worker cannot tell the Video tab from the Green Screen Keyer tab (both send a "video" job), so it names both
+BG_PICTURE_NEEDED_ANY_TAB = ("Cutout on background image needs a background picture: pick one under Background → "
+                             "Image on the Pictures tab (Green Screen Keyer: Background picture in the Save step), "
+                             "or untick this output.")
 
 # ------------------------------------------------------------------------------------------------ frames
 class FramePump:
@@ -436,6 +441,11 @@ class VideoJob:
         from .runner import JobCancelled, _post_settings
 
         r, s = self.r, self.s
+        # a job queued before the UI checked this (or restored from an older queue) fails here, before any model
+        # loads or frame runs, with the cause and the fix instead of VideoOutputs' bare ValueError
+        problem = video_outputs_problem(s.video_outputs, s.bg_image, BG_PICTURE_NEEDED_ANY_TAB)
+        if problem:
+            raise RuntimeError(problem)
         info = probe(self.src)
         start, end = self.frame_range(info)
         step = max(1, int(s.video_frame_step))

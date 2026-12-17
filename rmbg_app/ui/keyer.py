@@ -18,7 +18,8 @@ import gradio as gr
 
 from .. import presets
 
-from ..settings import CK_HINTS, CK_OUTPUTS, CORRIDORKEY_SCREENS, VIDEO_OUTPUTS
+from ..settings import (CK_BG_PICTURE_NEEDED, CK_HINTS, CK_OUTPUTS, CORRIDORKEY_SCREENS, VIDEO_OUTPUTS,
+                        video_outputs_problem)
 from .pickers import folder_field, frame_folders_note, job_folder, open_folder
 
 MEDIA_CHOICES = [("Picture", "image"), ("Video", "video"), ("Folder of pictures", "folder")]
@@ -213,8 +214,9 @@ def wire(c: SimpleNamespace, S: dict, qm, collect, COMP: list, st_prev, st_run, 
                 raise gr.Error("Upload a video first.")
             if not s.ck_video_outputs:
                 raise gr.Error("Tick at least one video output (Save).")
-            if "cutout_mp4_on_bg_image" in s.ck_video_outputs and not s.ck_bg_image:
-                raise gr.Error("Add a background picture for 'On the picture below', or untick it.")
+            problem = video_outputs_problem(s.ck_video_outputs, s.ck_bg_image, CK_BG_PICTURE_NEEDED)
+            if problem:
+                raise gr.Error(problem)
             t0, t1 = float(t0 or 0), float(t1 or 0)
             if t1 and t1 <= t0:
                 raise gr.Error("The end time must be after the start time (0 = to the end).")
