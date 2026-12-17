@@ -77,6 +77,8 @@ Windows and Linux (RunPod, SimplePod, Massed Compute).
 - The 3D viewer's Undo button turns the view back to where it started.
 - FBX and Unreal Engine 5 FBX files open in Unreal Engine 5.9 and other FBX SDK apps (they were called corrupted)
   and carry the standard 24, 25, 30, 50 or 60 fps frame rate.
+- A person who walks out of the shot no longer throws the scene off: everyone stays in place in the animations, and
+  the 3D view and the preview's side view frame the people instead of zooming far out.
 - FlowHMR's Unreal Engine 5 Manny / Quinn files stand on the floor (the mannequin floated about 1 m up).
 
 **⚖ Compare, 📋 Queue, 📦 Models, ⚙ Settings & Presets**

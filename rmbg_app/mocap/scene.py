@@ -63,10 +63,45 @@ def shared_world(results: list[MotionResult], reground: bool = True) -> list[Mot
     return out
 
 
+def observed(result: MotionResult) -> np.ndarray:
+    """(frames,) bool: the frames where the person was seen (GEM-X ``observed``, else finite boxes; all frames when
+    the result does not say). Outside them the engine fills the motion in and its framing is not to be trusted."""
+    T = int(result.frames)
+    person = result.person or {}
+    obs = person.get("observed")
+    if obs is not None and len(np.asarray(obs).reshape(-1)) == T:
+        obs = np.asarray(obs, bool).reshape(-1)
+    else:
+        boxes = person.get("boxes")
+        b = np.asarray(boxes, np.float64) if boxes is not None else None
+        obs = np.isfinite(b).all(1) if b is not None and b.ndim == 2 and len(b) == T else np.ones(T, bool)
+    return obs if obs.any() else np.ones(T, bool)
+
+
+def valid_points(results: list[MotionResult]) -> np.ndarray:
+    """(N, 3) joint positions of every person on the frames they were seen (finite values only)."""
+    parts = []
+    for r in results:
+        pts = np.asarray(r.world, np.float64)[observed(r), :, :3, 3].reshape(-1, 3)
+        parts.append(pts[np.isfinite(pts).all(1)])
+    pts = np.concatenate(parts) if parts else np.zeros((0, 3))
+    if not len(pts):  # nothing valid: every finite joint
+        pts = np.concatenate([np.asarray(r.world, np.float64)[:, :, :3, 3].reshape(-1, 3) for r in results])
+        pts = pts[np.isfinite(pts).all(1)]
+    return pts if len(pts) else np.zeros((1, 3))
+
+
+def bounds(results: list[MotionResult], q: float = 0.5) -> tuple[np.ndarray, np.ndarray]:
+    """Robust (low, high) corners of the people's motion: q / 100 - q percentiles of the valid joint positions, so
+    a few wild frames (a person walking out of the shot) cannot blow the framing up."""
+    pts = valid_points(results)
+    return np.percentile(pts, q, 0), np.percentile(pts, 100.0 - q, 0)
+
+
 def view_radius(results: list[MotionResult], fov_deg: float = 45.0) -> float:
     """Orbit distance (metres) that fits every person's whole motion in a 3D viewer."""
-    pts = np.concatenate([np.asarray(r.world, np.float64)[:, :, :3, 3].reshape(-1, 3) for r in results])
-    half = 0.5 * float(np.linalg.norm(pts.max(0) - pts.min(0))) + 0.3
+    lo, hi = bounds(results)
+    half = 0.5 * float(np.linalg.norm(hi - lo)) + 0.3
     return round(float(max(2.0, half / np.tan(np.radians(fov_deg) / 2))), 2)  # plain float: it goes to the browser
 
 
@@ -74,8 +109,8 @@ def view_camera(results: list[MotionResult]) -> tuple[float, float, float]:
     """(alpha, beta, radius) of an orbit camera (degrees, metres) that starts where the video camera stood:
     alpha = direction of the source camera around the people, beta = its height angle (kept between 55 and 85
     degrees from straight up so the floor stays readable)."""
-    pts = np.concatenate([np.asarray(r.world, np.float64)[:, :, :3, 3].reshape(-1, 3) for r in results])
-    center = 0.5 * (pts.max(0) + pts.min(0))
+    lo, hi = bounds(results)
+    center = 0.5 * (lo + hi)
     w2c = static_world_to_cam(results[0])
     eye = -w2c[:3, :3].T @ w2c[:3, 3]
     d = eye - center

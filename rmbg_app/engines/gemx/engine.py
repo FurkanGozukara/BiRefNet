@@ -69,6 +69,40 @@ def _is_vit_linear(name: str, module) -> bool:
     return name.startswith("backbone.blocks.") and name.endswith(VIT_LINEARS)
 
 
+def fit_static_camera(w2c, Hc, Hw, observed=None, min_spread_m: float = 0.5):
+    """The best-fit fixed camera of one person (rotation mean projected to SO(3), translation least squares) from
+    their per-frame cameras ``w2c`` (T,4,4) and the camera / world Hips transforms ``Hc`` / ``Hw`` (T,4,4); float64
+    torch. Returns (static (4,4), number of frames used).
+
+    Only frames where the person was seen count (``observed``; boxes the app filled in while they were out of the
+    shot give cameras 100-200 m away), and of those only the ones whose camera centre is near the median centre (a
+    person half out of the frame gives a wild camera): averaged in, they put a second person of a scene 60 m away
+    from the first (two men, one walks out at 8.5 s)."""
+    T = int(w2c.shape[0])
+    sel = torch.ones(T, dtype=torch.bool)
+    if observed is not None:
+        obs = torch.as_tensor(np.asarray(observed, bool).reshape(-1)[:T])
+        if len(obs) == T and int(obs.sum()) > 0:
+            sel = obs
+    idx = torch.nonzero(sel).flatten()
+    eye = -(w2c[:, :3, :3].transpose(1, 2) @ w2c[:, :3, 3:4])[..., 0]
+    ok = torch.isfinite(eye).all(1)
+    idx = idx[ok[idx]] if bool(ok[idx].any()) else idx
+    if len(idx) >= 3:
+        d = (eye[idx] - eye[idx].median(0).values).norm(dim=-1)
+        near = d <= max(min_spread_m, 3.0 * float(d.median()))
+        idx = idx[near]
+    U, _, Vh = torch.linalg.svd(w2c[idx, :3, :3].mean(0))
+    Rs = U @ Vh
+    if torch.linalg.det(Rs) < 0:
+        U[:, -1] *= -1
+        Rs = U @ Vh
+    ts = (Hc[idx, :3, 3] - (Rs @ Hw[idx, :3, 3].T).T).mean(0)
+    static = torch.eye(4, dtype=torch.float64)
+    static[:3, :3], static[:3, 3] = Rs, ts
+    return static, len(idx)
+
+
 class GemxEngine:
     FPS = 30.0
     MIN_FRAMES = 4
@@ -248,7 +282,7 @@ class GemxEngine:
         t0 = time.time()
         rig, world, verts, offset, ident = self._geometry(params, o, cancel, report)
         timings["geometry_s"] = round(time.time() - t0, 3)
-        camera, cam_stats = self._camera(cam_p, ident, world, K, W, H, kp2d)
+        camera, cam_stats = self._camera(cam_p, ident, world, K, W, H, kp2d, observed)
         if self.device.type == "cuda":
             timings["peak_vram_gib"] = round(torch.cuda.max_memory_allocated(self.device) / 2 ** 30, 3)
         timings["total_s"] = round(time.time() - t_start, 3)
@@ -493,7 +527,7 @@ class GemxEngine:
         return rig, world, verts, offset, ident
 
     @torch.inference_mode()
-    def _camera(self, cam_p, ident, world, K, W, H, kp2d):
+    def _camera(self, cam_p, ident, world, K, W, H, kp2d, observed=None):
         """Per-frame world->camera from the camera-space and world-space Hips transforms (same body pose)."""
         body, dev = self.body, self.device
         go = torch.from_numpy(cam_p["global_orient"]).to(dev)
@@ -503,15 +537,7 @@ class GemxEngine:
         Hc = tr[:, 1].double().cpu()
         Hw = torch.from_numpy(world[:, 0]).double()
         w2c = Hc @ torch.linalg.inv(Hw)
-        # one best-fit static camera too (rotation mean projected to SO(3), translation least squares)
-        U, _, Vh = torch.linalg.svd(w2c[:, :3, :3].mean(0))
-        Rs = U @ Vh
-        if torch.linalg.det(Rs) < 0:
-            U[:, -1] *= -1
-            Rs = U @ Vh
-        ts = (Hc[:, :3, 3] - (Rs @ Hw[:, :3, 3].T).T).mean(0)
-        static = torch.eye(4, dtype=torch.float64)
-        static[:3, :3], static[:3, 3] = Rs, ts
+        static, used = fit_static_camera(w2c, Hc, Hw, observed)
         joints = torch.from_numpy(world[:, :, :3, 3]).double()
         hom = torch.cat((joints, torch.ones_like(joints[..., :1])), -1)
         Kd = K.double()
@@ -533,6 +559,7 @@ class GemxEngine:
                      "reproj_px_static_median": float(e_static.median()),
                      "camera_translation_drift_max_m": float(drift.max())}
         stats["world_to_cam_static"] = static.float().tolist()
+        stats["static_camera_frames"] = int(used)
         camera = {"mode": "static", "K": K.numpy().astype(np.float32), "world_to_cam": w2c.float().numpy(),
                   "width": int(W), "height": int(H)}
         return camera, stats

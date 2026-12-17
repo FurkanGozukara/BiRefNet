@@ -14,6 +14,7 @@ from typing import Iterable, Iterator
 import cv2
 import numpy as np
 
+from . import scene
 from .result import MotionResult
 
 _PERSON_COLORS = [(200, 205, 215), (235, 160, 100), (115, 180, 230), (160, 215, 135), (215, 140, 205)]
@@ -290,7 +291,10 @@ def _render(frames, results, mode, size, mesh, skeleton, mesh_alpha, side_azimut
     raster = Rasterizer(device)
     faces_cache = {}
     view_dir = _view_direction(results, side_azimuth) if results else np.array([0., 0., -1.])
-    every = np.concatenate([r.joints.reshape(-1, 3) for r in results]) if results else np.zeros((1, 3))
+    # framing only trusts the frames where each person was seen: while someone is out of the shot the engine
+    # fills their motion in, and one far-off filled frame made every frame frame a scene 76 m wide
+    seen = [scene.observed(r) for r in results]
+    every = scene.valid_points(results) if results else np.zeros((1, 3))
     floor = float(np.percentile(every[:, 1], 0.5))
     body = max(1.0, float(np.percentile(every[:, 1], 99.5)) - floor)
     clip_lo, clip_hi = np.percentile(every, 1, 0), np.percentile(every, 99, 0)
@@ -315,7 +319,9 @@ def _render(frames, results, mode, size, mesh, skeleton, mesh_alpha, side_azimut
         canvas = panel
         side = None
         if mode == "side_by_side":
-            visible = [r.joints[lk[index]] for r, lk in zip(results, lookups) if index in lk]
+            present = [(r, lk[index], ok) for r, lk, ok in zip(results, lookups, seen) if index in lk]
+            visible = [r.joints[t] for r, t, ok in present if ok[t]] or [r.joints[t] for r, t, _ok in present]
+            visible = [v[np.isfinite(v).all(1)] for v in visible if np.isfinite(v).any()]
             if follow and visible:
                 pts = np.concatenate(visible)
                 center = (pts.min(0) + pts.max(0)) / 2
