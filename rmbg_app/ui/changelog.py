@@ -24,6 +24,9 @@ Windows and Linux (RunPod, SimplePod, Massed Compute).
 - Instant background swaps on the cached matte without a re-run: transparent, colour, picture or blur; edge
   refinement, expand / shrink, feathered edges and a soft drop shadow.
 - Your own BiRefNet checkpoints (.safetensors / .pth) in `pretrained_models/custom` appear as "Custom: name".
+- Pictures after video work no longer run the GPU out of memory: before RMBG-3.0 or a BiRefNet model loads, the
+  video, Keyer, Object Studio and Motion Capture models are unloaded when the card lacks room (always below 24 GB),
+  and a job that still runs out unloads every other model and tries once more.
 
 **🗂 Batch**
 

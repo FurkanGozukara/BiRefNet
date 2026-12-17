@@ -174,29 +174,141 @@ class Runner:
             if isinstance(getattr(e, "_graphs", None), dict) and e._graphs:
                 e._graphs = {}
 
-    def _free_other(self, family: str):
+    def image_headroom_gb(self, s: AppSettings, model: catalog.ModelInfo, precision: str) -> float:
+        """Free VRAM a picture model needs before it loads (24 GB+ cards; smaller ones free by the tier).
+        RMBG-3.0: its weight files (DiT + text encoder + VAE: INT8 about 16.4 GB with the BF16 text encoder, BF16
+        about 23.7 GB) plus the engine's own activation estimate (make_plan: 2.6 GB per megapixel + 0.6) and 0.5 GB
+        for the driver; an RMBG-3.0 that stays loaded for this job needs only what it does not hold yet. BiRefNet
+        family: its catalog minimum + 2 GB for batches, at least 6 GB."""
+        if model.family != "rmbg3":
+            return max(6.0, float(model.min_vram_gb) + 2.0)
+        te = self.te_precision(s)
+        try:
+            weights = sum(sp.size for sp in catalog.files_for(model.id, precision, te)) / 2**30
+        except Exception:
+            weights = 23.7 if precision == "bf16" else 16.4
+        act = 2.6 * max(0.25, float(s.rmbg3_megapixels or 1.0)) + 0.6 + 0.5
+        if self.rmbg3 is not None and self.rmbg3_key == (precision, te):
+            held = getattr(self.rmbg3, "_held_on_gpu", None)
+            try:
+                held_gb = held() / 2**30 if callable(held) else 0.0
+            except Exception:
+                held_gb = 0.0
+            return max(act, weights + act - held_gb)
+        return weights + act
+
+    def _unload_named(self, name: str) -> bool:
+        """Unload one engine by name ("rmbg3", "birefnet" or a video key); False when nothing was loaded."""
+        if name == "rmbg3":
+            if self.rmbg3 is None:
+                return False
+            self.rmbg3.unload()
+            self.rmbg3, self.rmbg3_key = None, None
+            return True
+        if name == "birefnet":
+            if self.birefnet is None or getattr(self.birefnet, "key", 1) is None:
+                return False
+            self.birefnet.unload()
+            return True
+        if name not in self.video:
+            return False
+        try:
+            self.video.pop(name).unload()
+        except Exception:
+            pass
+        self.video_keys.pop(name, None)
+        return True
+
+    def _free_other(self, s: AppSettings, model: catalog.ModelInfo, precision: str, picture: bool = False):
+        """Make room for a picture model (Pictures, Batch, Compare). Below 24 GB: unload the other image engine and
+        every video engine. 24 GB+: keep them loaded for the next job while the card has the model's headroom
+        (image_headroom_gb), else unload the video engines and then the other image engine until it has. Video jobs
+        leave SAM 3.1, VRMBG-3.0, the Keyer and others loaded; an RMBG-3.0 job on top of them ran out of memory on a
+        32 GB RTX 5090 (28.8 GB held). SAM 3.1 goes last when the job's "Keep only" uses it.
+        ``picture=False`` (video, Keyer hints: free_for_video already sized the card for them): only the image
+        engine rule below 24 GB."""
         import torch
 
+        family = model.family
         tier = vram.effective_tier("Auto")
+        keep_sam = bool((s.image_subject_text or "").strip())
+        other = "birefnet" if family == "rmbg3" else "rmbg3"
+        video = sorted(self.video, key=lambda k: keep_sam and k == "sam3")  # stable: SAM 3.1 last when kept
         freed = False
-        if family != "rmbg3" and self.rmbg3 is not None and tier < 24:
-            self.rmbg3.unload()
-            self.rmbg3 = None
-            self.rmbg3_key = None
-            freed = True
-        if family == "rmbg3" and self.birefnet is not None and tier < 24:
-            freed = freed or getattr(self.birefnet, "key", 1) is not None
-            self.birefnet.unload()
+        if tier < 24:
+            if self._unload_named(other):
+                freed = True
+            for k in video if picture else []:
+                if keep_sam and k == "sam3":
+                    continue  # this job's "Keep only" runs it next
+                if self._unload_named(k):
+                    freed = True
+                    self.log(f"[memory] {k} unloaded to make room for {model.label}")
+        elif picture:
+            need = None
+            order = video + [other]
+            if family == "rmbg3" and self.rmbg3 is not None and self.rmbg3_key != (precision, self.te_precision(s)):
+                order.insert(0, "rmbg3")  # reloads at the new precision anyway: its memory counts as free first
+            for name in order:
+                free = self._free_vram_gb()
+                if free is None:
+                    break
+                if need is None:
+                    need = self.image_headroom_gb(s, model, precision)
+                if free >= need:
+                    break
+                if not self._unload_named(name):
+                    continue
+                freed = True
+                self.log(f"[memory] {name} unloaded to make room for {model.label} "
+                         f"({free:.1f} GB were free, it needs about {need:.1f} GB)")
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
         if freed:
             self.drop_graphs()
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    def get_engine(self, job: str, s: AppSettings, model: catalog.ModelInfo, precision: str):
+    def release_all_but(self, engine) -> List[str]:
+        """Unload every loaded engine except ``engine`` (a picture job's retry after the GPU ran out of memory).
+        Returns the names unloaded."""
+        import torch
+
+        names = [k for k in list(self.video) if self.video[k] is not engine]
+        if self.rmbg3 is not None and self.rmbg3 is not engine:
+            names.append("rmbg3")
+        if self.birefnet is not None and self.birefnet is not engine:
+            names.append("birefnet")
+        names = [n for n in names if self._unload_named(n)]
+        if names:
+            self.drop_graphs()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return names
+
+    def load_image_engine(self, job: str, s: AppSettings, model: catalog.ModelInfo, precision: str):
+        """get_engine for picture jobs (Pictures, Batch, Compare): makes room beside the video engines first, and
+        after a GPU out-of-memory while loading unloads every engine and loads once more."""
+        import torch
+
+        try:
+            return self.get_engine(job, s, model, precision, picture=True)
+        except torch.OutOfMemoryError:
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            self.log(f"[memory] GPU memory full while loading {model.label}: unloading every model and retrying", job)
+            self.unload_all()
+            self.drop_graphs()
+            return self.get_engine(job, s, model, precision, picture=True)
+
+    def get_engine(self, job: str, s: AppSettings, model: catalog.ModelInfo, precision: str, picture: bool = False):
         """Load (or reuse) the engine for model at precision. Returns (engine, opts)."""
         self.state(job, "load", f"Loading {model.label} ({precision.upper()})", 0.0)
-        self._free_other(model.family)
+        self._free_other(s, model, precision, picture=picture)
         tier_preset = vram.preset_tier(s.vram_preset)
         if model.family in catalog.MATTE_FAMILIES:
             from ..engines.birefnet_engine import BiRefNetEngine, BiRefNetOptions
@@ -482,14 +594,16 @@ class Runner:
                    "candidates": cands, "seconds": round(time.time() - t0, 2), "model": "sam3"})
         return {"found": len(found), "frame_index": idx}
 
-    def predict(self, engine, opts, pil_images, progress=None):
-        """Run the engine; on out-of-memory adapt (smaller batch / fewer resident blocks) and retry."""
+    def predict(self, engine, opts, pil_images, progress=None, release_others: bool = False):
+        """Run the engine; on out-of-memory adapt (smaller batch / fewer resident blocks) and retry. Picture jobs
+        (``release_others``) first unload every other engine and retry once; video jobs keep theirs (they hold them)."""
         import torch
 
         from ..engines.birefnet_engine import Cancelled as C1
         from ..engines.rmbg3_engine import Cancelled as C2
 
-        for attempt in range(4):
+        released = not release_others
+        for attempt in range(5 if release_others else 4):
             try:
                 return engine.predict(pil_images, opts, progress=progress, cancel=self.cancel)
             except (C1, C2):
@@ -497,6 +611,12 @@ class Runner:
             except torch.OutOfMemoryError:
                 gc.collect()
                 torch.cuda.empty_cache()
+                if not released:
+                    released = True
+                    names = self.release_all_but(engine)
+                    if names:
+                        self.log(f"[memory] GPU memory full: unloaded {', '.join(names)} and retrying")
+                        continue
                 if hasattr(opts, "batch_size") and getattr(opts, "batch_size", 1) > 1:
                     opts.batch_size = max(1, opts.batch_size // 2)
                     getattr(engine, "_graphs", {}).clear()
@@ -628,7 +748,7 @@ class Runner:
         if not files:
             raise ValueError("No images found to process.")
         self.ensure_files(jid, model.id, precision, self.te_precision(s), offline=s.offline_mode)
-        engine, opts = self.get_engine(jid, s, model, precision)
+        engine, opts = self.load_image_engine(jid, s, model, precision)
         res_tag = "auto" if model.family == "rmbg3" else (
             f"{opts.size[0]}x{opts.size[1]}" if getattr(opts, "size", None) else "original")
         tag_dir = f"{catalog.file_tag(model.id)}-reso_{res_tag}" if s.organize_by_model else ""
@@ -684,7 +804,7 @@ class Runner:
                         eta = el / max(1e-6, g) * (1 - g) if g > 0.02 else None
                         self.state(jid, "process", msg, g, eta, total=n, done=done_n)
 
-                mattes = self.predict(engine, opts, pil, progress=prog)
+                mattes = self.predict(engine, opts, pil, progress=prog, release_others=True)
                 if keep_text:
                     mattes = self.keep_subject(jid, s, [x[0] for x in loaded], mattes, keep_text)
                 inf_s = (time.time() - t_inf) / max(1, len(batch_paths))
@@ -753,11 +873,11 @@ class Runner:
             m = catalog.resolve(mid)
             prec = self.resolve_precision(s, m)
             self.ensure_files(jid, m.id, prec, self.te_precision(s), offline=s.offline_mode)
-            eng, opts = self.get_engine(jid, s, m, prec)
+            eng, opts = self.load_image_engine(jid, s, m, prec)
             self.state(jid, "process", f"{m.label}: running ({k + 1}/{len(models)})", k / len(models))
-            self.predict(eng, opts, [pil])  # warm (first run includes kernel start-up)
+            self.predict(eng, opts, [pil], release_others=True)  # warm (first run includes kernel start-up)
             t0 = time.time()
-            matte = self.predict(eng, opts, [pil])[0]
+            matte = self.predict(eng, opts, [pil], release_others=True)[0]
             sec = time.time() - t0
             alpha = apply_matte_ops(matte, post, device="auto", source_alpha=src_alpha)
             cut = compose(rgb, alpha, PostSettings.from_dict({**post.to_dict(), "background": "transparent"}),
