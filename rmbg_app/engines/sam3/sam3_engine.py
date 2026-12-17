@@ -539,6 +539,51 @@ class SAM3Engine:
         return runner.run(frames)
 
 
+DUP_IOM = 0.8     # an object lying this much inside another one of the same concept is following the same thing
+DUP_FRAMES = 3    # ... for this many frames in a row: it stays hidden for the rest of the shot
+
+
+def suppress_duplicates(per_obj: Dict[int, torch.Tensor], texts: Dict[int, str], state: dict,
+                        log: Optional[Callable[[str], None]] = None) -> Dict[int, torch.Tensor]:
+    """Hides tracks that follow the same thing as another track of the same concept.
+
+    A track that loses its own person can drift onto another one already tracked (two agents, a police officer
+    walking past). Both then score the same pixels nearly equally and "one object per pixel" hands them out in a
+    regular grid: both masks fill with dots (Studio video, Highlight, from about 3 s into the shot). When the
+    smaller of two same-concept objects lies at least DUP_IOM inside the bigger one (low-res masks), the smaller is
+    left out of that frame; after DUP_FRAMES frames in a row it is hidden for good. ``state`` keeps
+    {"hidden": set, "runs": {(a, b): frames}} between frames; objects without a concept text are never touched."""
+    hidden, runs = state.setdefault("hidden", set()), state.setdefault("runs", {})
+    out = {o: v for o, v in per_obj.items() if o not in hidden}
+    ids = [o for o in out if texts.get(o)]
+    if len(ids) < 2:
+        return out
+    m = torch.cat([(v.float() if v.shape[-1] == LOW_RES else
+                    F.interpolate(v.float(), size=(LOW_RES, LOW_RES), mode="bilinear", align_corners=False)) > 0
+                   for v in (out[o] for o in ids)], 0).flatten(1).float()
+    area = m.sum(1)
+    inter = m @ m.t()
+    iom = (inter / torch.minimum(area[:, None], area[None, :]).clamp(min=1)).cpu()
+    area = area.cpu()
+    drop = set()
+    for i in range(len(ids)):
+        for j in range(i + 1, len(ids)):
+            a, b = ids[i], ids[j]
+            key = (min(a, b), max(a, b))
+            if texts[a] != texts[b] or float(area[i]) == 0 or float(area[j]) == 0 or float(iom[i, j]) < DUP_IOM:
+                runs.pop(key, None)
+                continue
+            small = a if float(area[i]) < float(area[j]) else b
+            drop.add(small)
+            runs[key] = runs.get(key, 0) + 1
+            if runs[key] >= DUP_FRAMES and small not in hidden:
+                hidden.add(small)
+                if log is not None:
+                    log(f"[SAM3] object {small} follows the same {texts[small]} as object {key[0] + key[1] - small}: "
+                        f"hidden from here on")
+    return {o: v for o, v in out.items() if o not in drop}
+
+
 def despeckle_logits(per_obj: Dict[int, torch.Tensor], min_px: int = 3, min_frac: float = 0.02) -> Dict[int, torch.Tensor]:
     """Drop the tiny islands of each tracked object's low-res mask before it is scaled up: over a busy texture (a
     striped shirt) the tracker leaves scattered one-pixel specks that become dots all over a Studio effect. A piece
@@ -675,6 +720,7 @@ class _VideoRun:
         self.used_ids = {int(p["obj_id"]) for ps in self.prompts_by_frame.values() for p in ps if "obj_id" in p and not p.get("text")}
         self.groups: List[TrackGroup] = []
         self.obj_info: Dict[int, dict] = {}
+        self.dup_state: dict = {}
         self.src_hw = None
 
     # ---------------------------------------------------------------- helpers
@@ -1077,6 +1123,8 @@ class _VideoRun:
                     if t is not None:
                         per_obj[o] = t
             self.e.last_track_info = {k: dict(v) for k, v in self.obj_info.items()}
+            per_obj = suppress_duplicates(per_obj, {o: i.get("text") for o, i in self.obj_info.items()},
+                                          self.dup_state, self.e.log)
             cur = (idx, self._compose(per_obj))
             if pending is not None:
                 done += 1

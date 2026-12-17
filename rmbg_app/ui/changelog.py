@@ -54,6 +54,7 @@ Windows and Linux (RunPod, SimplePod, Massed Compute).
   counts, for pictures, folders and videos.
 - Cut-outs keep solid parts solid when SAM 3.1 is unsure they belong to the object (a bedroll on a backpack, the
   coins in a chest came out see-through), with the same soft edges.
+- Videos: an object that drifts onto someone already followed no longer fills both masks with a dot pattern.
 
 **🟩 Green Screen Keyer (CorridorKey)**
 
